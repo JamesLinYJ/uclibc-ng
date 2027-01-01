@@ -1046,6 +1046,139 @@ static int load_field(int k, const struct tm *__restrict timeptr)
 	return r;
 }
 
+/* ISO 8601 week of the year; *ydelta gets -1, 0 or 1 for the week-based
+ * year.  Only the leap years matter, so any year is reduced to one with the
+ * same position in the 400-year cycle. */
+static int iso_week(const struct tm *__restrict timeptr, int *ydelta)
+{
+	int wday = load_field(6, timeptr);
+	int yday = load_field(7, timeptr);
+	int y, isofm, days;
+
+	if ((wday < 0) || (yday < 0)) {
+		return -1;
+	}
+	y = (timeptr->tm_year % 400 + 400 + 1900 % 400) % 400 + 2000;
+	*ydelta = 0;
+ ISO_LOOP:
+	isofm = (((yday - wday) + 11) % 7) - 3;	/* [-3,3] */
+	if (yday < isofm) {	/* belongs to previous year */
+		--y;
+		--*ydelta;
+		yday += 365 + __isleap(y);
+		goto ISO_LOOP;
+	}
+	days = 365 + __isleap(y);
+	if (yday >= ((isofm + 7*53 + 3 - days)) % 7 + days - 3) { /* next year */
+		yday -= days;
+		++y;
+		++*ydelta;
+		goto ISO_LOOP;
+	}
+	return ((yday - isofm) / 7) + 1;
+}
+
+#define YEAR_BUFLEN		64
+#define YEAR_MAX_WIDTH	32
+
+/* %C %F %G %g %Y %y for any year.  flag is 0, '0' or '+' and width -1 when
+ * none was given (POSIX.1-2008); both only apply to C, F, G and Y. */
+static const char *year_conv(char *b, int c, int flag, int width,
+							 const struct tm *__restrict timeptr)
+{
+	long long y = (long long) timeptr->tm_year + 1900;
+	unsigned long long u;
+	char *e = b + YEAR_BUFLEN - 1;
+	char *d;
+	int k, def = 4;
+
+	*e = 0;
+	if ((c == 'G') || (c == 'g')) {
+		if (iso_week(timeptr, &k) < 0) {
+			return NULL;
+		}
+		y += k;
+	}
+	if (c == 'F') {		/* %+4Y-%m-%d, or the year in width - 6 */
+		int mon = load_field(4, timeptr);
+		int mday = load_field(3, timeptr);
+
+		if ((mon < 0) || (mday < 0)) {
+			return NULL;
+		}
+		++mon;
+		e -= 6;
+		e[0] = '-';
+		e[1] = '0' + mon / 10;
+		e[2] = '0' + mon % 10;
+		e[3] = '-';
+		e[4] = '0' + mday / 10;
+		e[5] = '0' + mday % 10;
+		if (width < 0) {
+			if (!flag) {
+				flag = '+';
+			}
+			width = 10;
+		}
+		width = ((width < 6) ? 6 : width) - 6;
+	} else if (c == 'C') {
+		y /= 100;
+		def = 2;
+	} else if ((c == 'y') || (c == 'g')) {
+		y %= 100;
+		if (y < 0) {
+			y = -y;
+		}
+		flag = 0;
+		width = -1;
+		def = 2;
+	}
+
+	u = (y < 0) ? -(unsigned long long) y : (unsigned long long) y;
+	d = e;
+	do {
+		*--d = '0' + (u % 10);
+		u /= 10;
+	} while (u);
+	k = e - d;
+
+	if (width < 0) {
+		if (!flag) {	/* zero-filled to the usual width, sign included */
+			while (k < def - (y < 0)) {
+				*--d = '0';
+				++k;
+			}
+			if (y < 0) {
+				*--d = '-';
+			}
+			return d;
+		}
+		width = def;
+	}
+	if (width < k) {
+		width = k;
+	}
+	/* The width includes the sign; '+' only once there are more digits
+	 * than the default (musl's rule). */
+	if (y < 0) {
+		c = '-';
+		--width;
+	} else if ((flag == '+') && (width >= ((c == 'C') ? 3 : 5))) {
+		c = '+';
+		--width;
+	} else {
+		c = 0;
+	}
+	while (k < width) {
+		*--d = '0';
+		++k;
+	}
+	if (c) {
+		*--d = c;
+	}
+	return d;
+}
+
 #if defined __UCLIBC_HAS_WCHAR__ && (defined L_wcsftime || defined L_wcsftime_l)
 static wchar_t* fmt_to_wc_1(const char *src)
 {
@@ -1106,9 +1239,10 @@ size_t __XL_NPP(strftime)(CHAR_T *__restrict s, size_t maxsize,
 	size_t count;
 	size_t o_count;
 	int field_val = 0, i = 0, j, lvl;
-	int x[3];			/* wday, yday, year */
-	int isofm, days;
-	char buf[__UIM_BUFLEN_LONG] = {0,};
+	int x[2];			/* wday, yday */
+	int yflag, ywidth;
+	char buf[__UIM_BUFLEN] = {0,};	/* %s: time_t as uintmax_t */
+	char ybuf[YEAR_BUFLEN];
 	unsigned char mod;
 	unsigned char code;
 
@@ -1148,30 +1282,39 @@ LOOP:
 
 	o_count = 1;
 	if ((*(o = (CHAR_T *)p) == '%') && (*++p != '%')) {
-#if 0 /* TODO, same for strptime */
-		/* POSIX.1-2008 allows %0xY %+nY %-nY etc. for certain formats.
-		 * Just accept these for all (for now) */
-		const int plus = *p == '+';
-		CHAR_T *q = (CHAR_T *)p;
-		long int o_width = __XL_NPP(strtol)(p, &q, 0 __LOCALE_ARG);
-		if (o_width > 0 && o_width < 256) { /* arbitrary upper limit */
-			o_count = o_width;
-			if (plus) {
-				*s++ = '+';
-				--count;
-			}
-			p = q;
-		} else {
-			o_count = 2;
+		/* POSIX.1-2008: an optional '0' or '+' flag and a minimum field
+		 * width, used by %C %F %G %Y. */
+		yflag = 0;
+		ywidth = -1;
+		if ((*p == '0') || (*p == '+')) {
+			yflag = *p++;
 		}
-#else
-		o_count = 2;
-#endif
+		while ((*p >= '0') && (*p <= '9')) {
+			if (ywidth < 0) {
+				ywidth = 0;
+			}
+			if (ywidth < YEAR_MAX_WIDTH) {
+				ywidth = 10 * ywidth + (*p - '0');
+			}
+			++p;
+		}
+		if (ywidth > YEAR_MAX_WIDTH) {
+			ywidth = YEAR_MAX_WIDTH;
+		}
+		o_count = p - o + 1;
 		mod = ILLEGAL_SPEC;
 		if ((*p == 'O') || (*p == 'E')) { /* modifier */
 			mod |= ((*p == 'O') ? NO_O_MOD : NO_E_MOD);
 			++o_count;
 			++p;
+		}
+		if ((*p == 'C') || (*p == 'F') || (*p == 'G') || (*p == 'Y')
+			|| (*p == 'g') || (*p == 'y')) {
+			if ((ccp = year_conv(ybuf, *p, yflag, ywidth, timeptr)) != NULL) {
+				o_count = SIZE_MAX;
+				fmt_to_wc(o, ccp);
+			}
+			goto OUTPUT;
 		}
 		if ((((unsigned char)(((*p) | 0x20) - 'a')) >= 26)
 			|| (((code = spec[(int)(*p - 'A')]) & mod) >= ILLEGAL_SPEC)
@@ -1331,9 +1474,8 @@ LOOP:
 					goto OUTPUT;
 				}
 #endif
-			} else {
-				/* TODO: don't need year for U, W */
-				for (i=0 ; i < 3 ; i++) {
+			} else {	/* U, V, W; g and G went to year_conv() */
+				for (i=0 ; i < 2 ; i++) {
 					if ((x[i] = load_field(spec[CALC_OFFSETS+i],timeptr)) < 0) {
 						goto OUTPUT;
 					}
@@ -1350,33 +1492,8 @@ LOOP:
 					if ((*p == 'W') && !x[0]) {
 						--field_val;
 					}
-				} else {	/* ((*p == 'g') || (*p == 'G') || (*p == 'V')) */
-ISO_LOOP:
-					isofm = (((x[1] - x[0]) + 11) % 7) - 3;	/* [-3,3] */
-
-					if (x[1] < isofm) {	/* belongs to previous year */
-						--x[2];
-						x[1] += 365 + __isleap(x[2]);
-						goto ISO_LOOP;
-					}
-
-					field_val = ((x[1] - isofm) / 7) + 1; /* week # */
-					days = 365 + __isleap(x[2]);
-					isofm = ((isofm + 7*53 + 3 - days)) % 7 + days - 3; /* next year */
-					if (x[1] >= isofm) { /* next year */
-						x[1] -= days;
-						++x[2];
-						goto ISO_LOOP;
-					}
-
-					if (*p != 'V') { /* need year */
-						field_val = x[2]; /* TODO: what if x[2] now 10000 ?? */
-						if (*p == 'g') {
-							field_val %= 100;
-						} else {
-							i = 16 + 6;	/* 0-fill, width = 4 */
-						}
-					}
+				} else if ((field_val = iso_week(timeptr, &j)) < 0) {
+					goto OUTPUT;
 				}
 			}
 		} else {
@@ -1478,12 +1595,10 @@ char *strptime(const char *__restrict buf, const char *__restrict format,
 /* Notes:
  * There are several differences between this strptime and glibc's strptime.
  * 1) glibc strips leading space before numeric conversions.
- * 2) glibc will read fields without whitespace in between.  SUSv3 states
- *    that you must have whitespace between conversion operators.  Besides,
- *    how do you know how long a number should be if there are leading 0s?
- * 3) glibc attempts to compute some the struct tm fields based on the
- *    data retrieved; tm_wday in particular.  I don't as I consider it
- *     another glibc attempt at mind-reading...
+ * 2) Numbers are read up to the width of their field (%Y 4, %j 3, %w 1,
+ *    most others 2), so fields without separators work as in glibc.
+ * 3) As in glibc, tm_wday and tm_yday are derived from the date read,
+ *    and %U/%W with a weekday give the month and day.
  */
 
 #define NO_E_MOD		0x80
@@ -1611,6 +1726,86 @@ static const unsigned char spec[] = {
 
 #define MAX_PUSH 4
 
+static const unsigned short sp_ydays[12] = {
+	0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
+};
+
+static int sp_leap(long long y)
+{
+	return !(y % 4) && ((y % 100) || !(y % 400));
+}
+
+/* Days before month m (0..12).  */
+static int sp_mon_yday(int leap, int m)
+{
+	return (m == 12) ? 365 + leap : sp_ydays[m] + (leap && m > 1);
+}
+
+static long long sp_floordiv(long long a, int b)
+{
+	return (a - ((a % b) + b) % b) / b;
+}
+
+static int sp_wday(long long y, int yday)
+{
+	long long d = y - 1;
+	long long n = 365 * d + sp_floordiv(d, 4) - sp_floordiv(d, 100)
+		+ sp_floordiv(d, 400) + yday;
+
+	return (int)(((n + 1) % 7 + 7) % 7);	/* 0001-01-01 was a Monday */
+}
+
+static void sp_mon_mday(struct tm *tm, int leap, int set_mon, int set_mday)
+{
+	int m = 0;
+
+	while (m < 11 && sp_mon_yday(leap, m + 1) <= tm->tm_yday)
+		++m;
+	if (set_mon)
+		tm->tm_mon = m;
+	if (set_mday)
+		tm->tm_mday = tm->tm_yday - sp_mon_yday(leap, m) + 1;
+}
+
+/* Fill in what follows from the fields read, as glibc does.  */
+static void sp_derive(struct tm *tm, const int *fields, char week_kind,
+		      int week_no)
+{
+	int have_mday = fields[3] != INT_MIN;
+	int have_mon = fields[4] != INT_MIN;
+	int have_wday = fields[6] != INT_MIN;
+	int have_yday = fields[7] != INT_MIN;
+	long long y = 1900LL + tm->tm_year;
+	int leap = sp_leap(y);
+	int whole;
+
+	if (have_mday || have_mon || fields[5] != INT_MIN || have_yday) {
+		if (!have_wday && !(have_mon && have_mday) && have_yday) {
+			sp_mon_mday(tm, leap, !have_mon, !have_mday);
+			have_mon = have_mday = 1;
+		}
+		/* Only from a whole date: getdate leaves the fields the
+		   format does not set at INT_MIN.  */
+		whole = tm->tm_year != INT_MIN && (unsigned) tm->tm_mon < 12
+			&& tm->tm_mday >= 1 && tm->tm_mday <= 31;
+		if (!have_wday && whole)
+			tm->tm_wday = sp_wday(y, sp_mon_yday(leap, tm->tm_mon)
+					      + tm->tm_mday - 1);
+		if (!have_yday && whole)
+			tm->tm_yday = sp_mon_yday(leap, tm->tm_mon) + tm->tm_mday - 1;
+	}
+
+	if (week_kind && have_wday) {
+		int off = (week_kind == 'W');
+
+		if (!have_yday)
+			tm->tm_yday = (7 - (sp_wday(y, 0) - off)) % 7
+				+ (week_no - 1) * 7 + (tm->tm_wday - off + 7) % 7;
+		if (!have_mday || !have_mon)
+			sp_mon_mday(tm, leap, !have_mon, !have_mday);
+	}
+}
+
 char *__XL_NPP(strptime)(const char *__restrict buf, const char *__restrict format,
 					 struct tm *__restrict tm   __LOCALE_PARAM)
 {
@@ -1621,6 +1816,8 @@ char *__XL_NPP(strptime)(const char *__restrict buf, const char *__restrict form
 	int fields[13];
 	unsigned char mod;
 	unsigned char code;
+	char week_kind = 0;
+	int week_no = 0;
 
 	i = 0;
 	do {
@@ -1643,6 +1840,8 @@ LOOP:
 					((int *) tm)[i] = fields[i];
 				}
 			} while (++i < 8);
+
+			sp_derive(tm, fields, week_kind, week_no);
 
 			return (char *) buf; /* Success. */
 		}
@@ -1753,6 +1952,47 @@ LOOP:
 						 fields[i] = ((int *) tm)[i];
 					} while (++i < 8);
 				}
+			} else if (code == 1) {	/* z: Z, +hh, +hhmm or +hh:mm */
+				long off = 0;
+
+				if (*buf == 'Z') {
+					++buf;
+				} else {
+					if ((*buf != '+') && (*buf != '-')) {
+						return NULL;
+					}
+					j = (*buf++ == '-');
+					for (i = 0 ; i < 2 ; i++) {
+						if (!ISDIGIT(*buf)) {
+							return NULL;
+						}
+						off = 10*off + (*buf++ - '0');
+					}
+					off *= 60;
+					if (*buf == ':' && ISDIGIT(buf[1])) {
+						++buf;
+					}
+					if (ISDIGIT(*buf)) {
+						if (!ISDIGIT(buf[1]) || (*buf > '5')) {
+							return NULL;
+						}
+						off += 10*(*buf - '0') + (buf[1] - '0');
+						buf += 2;
+					}
+					off *= 60;
+					if (j) {
+						off = -off;
+					}
+				}
+#ifdef __UCLIBC_HAS_TM_EXTENSIONS__
+#ifdef __USE_BSD
+				tm->tm_gmtoff = off;
+#else
+				tm->__tm_gmtoff = off;
+#endif
+#else
+				(void) off;
+#endif
 			}
 			/* TODO: glibc treats %Z as a nop.  For now, do the same. */
 			goto LOOP;
@@ -1766,8 +2006,11 @@ LOOP:
 			if ((j = x[1]) < 3) { /* upper bound (inclusive) */
 				j = ((j==1) ? 366 : 9999);
 			}
+			/* At most as many digits as the bound has, so that
+			 * fields without separators (%Y%m%d) can be read.  */
+			mod = (j >= 1000) ? 4 : (j >= 100) ? 3 : (j >= 10) ? 2 : 1;
 			i = -1;
-			while (ISDIGIT(*buf)) {
+			while (mod && ISDIGIT(*buf)) {
 				if (i < 0) {
 					i = 0;
 				}
@@ -1775,6 +2018,7 @@ LOOP:
 					return NULL;
 				}
 				++buf;
+				--mod;
 			}
 			if (i < (*x & 1)) {	/* This catches no-digit case too. */
 				return NULL;
@@ -1796,6 +2040,11 @@ LOOP:
 			}
 
 			fields[(*x) >> 3] = i;
+
+			if (p[-1] == 'U' || p[-1] == 'W') {
+				week_kind = p[-1];
+				week_no = i;
+			}
 
 			if (((unsigned char)(*x - (10 << 3) + 0 + 0)) <= 8) { /* %C or %y */
 				if ((j = fields[10]) < 0) {	/* No %C, so i must be %y data. */
@@ -2330,8 +2579,8 @@ struct tm attribute_hidden *_time_t2tm(const time_t *__restrict timer,
 			if ((v = *vp) == 7) {
 				/* t counts days here, and tm_year is an int, so the
 				 * broken-down time only exists while t stays inside
-				 * [-784223472856, 784223421720] -- those bounds are
-				 * INT_MAX years either side of the epoch.
+				 * [-784352321873, 784352270736]: 1 January of the year
+				 * INT_MIN + 1900 and 31 December of INT_MAX + 1900.
 				 *
 				 * This used to ask whether long was wider than int,
 				 * which is false on the 32-bit targets that set
@@ -2343,8 +2592,8 @@ struct tm attribute_hidden *_time_t2tm(const time_t *__restrict timer,
 #if INT_MAX == 2147483647
 				if ((sizeof(time_t) > 4)
 					&& (((uintmax_t)((intmax_t) t + offset
-									 - (intmax_t) -784223472856LL))
-						> (uintmax_t)(784223421720LL - -784223472856LL))
+									 - (intmax_t) -784352321873LL))
+						> (uintmax_t)(784352270736LL - -784352321873LL))
 					) {
 					__set_errno(EOVERFLOW);
 					return NULL;
@@ -2411,12 +2660,10 @@ struct tm attribute_hidden *_time_t2tm(const time_t *__restrict timer,
 
 	p -= 2;						/* at result[5] */
 
-#if (LONG_MAX > INT_MAX) && (LONG_MAX > 2147483647L)
-	/* Protect against overflow.  TODO: Unecessary if int arith wraps? */
-	*p = ((((p[-2]<<2) + p[-1])*25 + p[0])<< 2) + (p[1] - 299); /* tm_year */
-#else
-	*p = ((((p[-2]<<2) + p[-1])*25 + p[0])<< 2) + p[1] - 299; /* tm_year */
-#endif
+	/* Years since 1601, less 299.  At the ends of the range the years
+	 * since 1601 do not fit an int, so count in unsigned. */
+	*p = (int)((((((unsigned) p[-2] << 2) + p[-1]) * 25 + p[0]) << 2)
+			   + p[1] - 299u); /* tm_year */
 
 	p[1] = wday;				/* result[6] .. tm_wday */
 

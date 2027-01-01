@@ -32,5 +32,28 @@ struct __its64_struct {
                                                      .value_tv_sec = ((struct itimerspec *)(__its))->it_value.tv_sec, \
                                                      .value_tv_nsec = ((struct itimerspec *)(__its))->it_value.tv_nsec}) : NULL)
 
+/* struct itimerval as the kernel's getitimer and setitimer use it: there
+   is no time64 variant of either call.  */
+struct __itimerval32_struct {
+    __S32_TYPE __interval_sec;
+    __S32_TYPE __interval_usec;
+    __S32_TYPE __value_sec;
+    __S32_TYPE __value_usec;
+};
+
+/* The other way, for what the kernel hands back.  */
+static __inline__ void __ts64_to_ts(const struct __ts64_struct *__src, struct timespec *__dst)
+{
+    __dst->tv_sec = __src->tv_sec;
+    __dst->tv_nsec = __src->tv_nsec;
+}
+
+static __inline__ void __its64_to_its(const struct __its64_struct *__src, struct itimerspec *__dst)
+{
+    __dst->it_interval.tv_sec = __src->interval_tv_sec;
+    __dst->it_interval.tv_nsec = __src->interval_tv_nsec;
+    __dst->it_value.tv_sec = __src->value_tv_sec;
+    __dst->it_value.tv_nsec = __src->value_tv_nsec;
+}
 
 #endif /* _TIME64_HELPERS_H */

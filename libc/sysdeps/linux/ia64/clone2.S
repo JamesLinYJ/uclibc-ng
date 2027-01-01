@@ -32,11 +32,16 @@ ENTRY(__clone2)
 	cmp.eq p7,p0=0,in1
 	mov r8=EINVAL
 	mov out0=in3		/* Flags are first syscall argument.	*/
-	mov out1=in1		/* Stack address.			*/
+	add r14=7,in1		/* Backing store base, rounded up.	*/
+	add r16=in1,in2		/* Stack top, rounded down below.	*/
 (p6)	br.cond.spnt.many __syscall_error	/* no NULL function pointers */
 (p7)	br.cond.spnt.many __syscall_error	/* no NULL stack pointers */
 	;;
-	mov out2=in2		/* Stack size.				*/
+	and r14=-8,r14
+	and r16=-16,r16		/* The kernel puts sp 16 below the top.	*/
+	;;
+	mov out1=r14		/* Stack address.			*/
+	sub out2=r16,r14	/* Stack size.				*/
 	mov out3=in5		/* Parent TID Pointer			*/
 	mov out4=in7		/* Child TID Pointer			*/
  	mov out5=in6		/* TLS pointer				*/
@@ -72,11 +77,12 @@ ENTRY(__clone2)
 	mov b6=out1
 	br.call.dptk.many rp=b6	/* Call fn(arg) in the child 	*/
 	;;
-	mov out0=r8		/* Argument to _exit		*/
-	mov gp=loc0
-	.globl HIDDEN_JUMPTARGET(_exit)
-	br.call.dpnt.many rp=HIDDEN_JUMPTARGET(_exit)
-				/* call _exit with result from fn.	*/
+	mov out0=r8		/* Argument to exit		*/
+	/* The exit syscall, not _exit: that is exit_group and would take
+	   the whole thread group with it.  */
+	mov r15=SYS_ify (exit)
+	;;
+	break __BREAK_SYSCALL
 	ret			/* Not reached.		*/
 PSEUDO_END(__clone2)
 

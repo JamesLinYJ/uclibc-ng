@@ -26,9 +26,18 @@
 #include <sys/param.h>
 #include <dl-tls.h>
 #include <tls.h>
+#include <ldsodefs.h>
 #include <lowlevellock.h>
 #include <link.h>
 #include <bits/kernel-features.h>
+
+/* The dynamic TLS blocks come from ld.so's allocator.  */
+#ifdef SHARED
+extern void _dl_free (void *);
+# define dtv_block_free	_dl_free
+#else
+# define dtv_block_free	free
+#endif
 
 
 #ifndef NEED_SEPARATE_REGISTER_STACK
@@ -83,6 +92,20 @@
 # define MINIMAL_REST_STACK	4096
 #endif
 
+/* What sits at the top of a thread's stack block besides the stack: the
+   static TLS block and the descriptor.  Where the descriptor lies below
+   the TLS block the stack ends one descriptor below that again
+   (stacktop = pd - 1).  Not 2 * TLS_PRE_TCB_SIZE: on riscv that macro
+   carries an aligned tcbhead_t as well.  */
+#if defined(TLS_DTV_AT_TP) && !defined(_STACK_GROWS_UP)
+# define STACK_TLS_SIZE \
+  (__static_tls_size + TLS_PRE_TCB_SIZE + sizeof (struct pthread))
+#elif defined(TLS_DTV_AT_TP)
+# define STACK_TLS_SIZE (__static_tls_size + TLS_PRE_TCB_SIZE)
+#else
+# define STACK_TLS_SIZE __static_tls_size
+#endif
+
 
 /* Newer kernels have the MAP_STACK flag to indicate a mapping is used for
    a stack.  Use it when possible.  */
@@ -107,6 +130,11 @@
 static size_t stack_cache_maxsize = 16 * 1024 * 1024;
 static size_t stack_cache_actsize;
 
+/* Set for fork before a thread other than the main one is cloned, and
+   left set if that fails, as glibc's multiple_threads; the child of a
+   fork clears it.  */
+int __nptl_threads_created attribute_hidden;
+
 /* Mutex protecting this variable.  */
 static int stack_cache_lock = LLL_LOCK_INITIALIZER;
 
@@ -120,11 +148,6 @@ static LIST_HEAD (stack_used);
    in case of an asynchronous interruption due to a fork() call, we
    can correct for the work.  */
 static uintptr_t in_flight_stack;
-
-/* List of the threads with user provided stacks in use.  No need to
-   initialize this, since it's done in __pthread_initialize_minimal.  */
-list_t __stack_user __attribute__ ((nocommon));
-hidden_data_def (__stack_user)
 
 #if defined COLORING_INCREMENT && COLORING_INCREMENT != 0
 /* Number of threads created.  */
@@ -229,6 +252,20 @@ get_cached_stack (size_t *sizep, void **memp)
   /* Release the lock early.  */
   lll_unlock (stack_cache_lock, LLL_PRIVATE);
 
+  /* In the child of a fork the stacks of the other threads have no DTV,
+     see __reclaim_stacks; make and set up a new one.  */
+  bool new_dtv = GET_DTV (TLS_TPADJ (result)) == NULL;
+  if (new_dtv && _dl_allocate_tls (TLS_TPADJ (result)) == NULL)
+    {
+      /* Back into the cache.  */
+      lll_lock (stack_cache_lock, LLL_PRIVATE);
+      stack_list_del (&result->list);
+      stack_list_add (&result->list, &stack_cache);
+      stack_cache_actsize += result->stackblock_size;
+      lll_unlock (stack_cache_lock, LLL_PRIVATE);
+      return NULL;
+    }
+
   /* Report size and location of the stack to the caller.  */
   *sizep = result->stackblock_size;
   *memp = result->stackblock;
@@ -240,12 +277,15 @@ get_cached_stack (size_t *sizep, void **memp)
   /* No pending event.  */
   result->nextevent = NULL;
 
+  if (new_dtv)
+    return result;
+
   /* Clear the DTV.  */
   dtv_t *dtv = GET_DTV (TLS_TPADJ (result));
   for (size_t cnt = 0; cnt < dtv[-1].counter; ++cnt)
     if (! dtv[1 + cnt].pointer.is_static
 	      && dtv[1 + cnt].pointer.val != TLS_DTV_UNALLOCATED)
-      free (dtv[1 + cnt].pointer.val);
+      dtv_block_free (dtv[1 + cnt].pointer.val);
   memset (dtv, '\0', (dtv[-1].counter + 1) * sizeof (dtv_t));
 
   /* Re-initialize the TLS.  */
@@ -279,7 +319,8 @@ __free_stacks (size_t limit)
 	  stack_cache_actsize -= curr->stackblock_size;
 
 	  /* Free the memory associated with the ELF TLS.  */
-	  _dl_deallocate_tls (TLS_TPADJ (curr), false);
+	  if (GET_DTV (TLS_TPADJ (curr)) != NULL)
+	    _dl_deallocate_tls (TLS_TPADJ (curr), false);
 
 	  /* Remove this block.  This should never fail.  If it does
 	     something is really wrong.  */
@@ -355,6 +396,9 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
   assert (powerof2 (pagesize_m1 + 1));
   assert (TCB_ALIGNMENT >= STACK_ALIGN);
 
+  /* For fork, before the thread can exist; on either way to a stack.  */
+  __atomic_store_n (&__nptl_threads_created, 1, __ATOMIC_RELAXED);
+
   /* Get the stack size from the attribute if it is set.  Otherwise we
      use the default we determined at start time.  */
   size = attr->stacksize ?: __default_stacksize;
@@ -363,33 +407,38 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
   if (__builtin_expect (attr->flags & ATTR_FLAG_STACKADDR, 0))
     {
       uintptr_t adj;
+      char *stackaddr = (char *) attr->stackaddr;
 
-      /* If the user also specified the size of the stack make sure it
-	 is large enough.  */
-      if (attr->stacksize != 0
-	  && attr->stacksize < (__static_tls_size + MINIMAL_REST_STACK))
-	return EINVAL;
+#ifdef _STACK_GROWS_UP
+      /* The attribute holds the bottom of the stack there; take the same
+	 layout as below, with struct pthread at the top of the block.  */
+      stackaddr += size;
+#endif
 
       /* Adjust stack size for alignment of the TLS block.  */
 #if defined(TLS_TCB_AT_TP)
-      adj = ((uintptr_t) attr->stackaddr - TLS_TCB_SIZE)
+      adj = ((uintptr_t) stackaddr - TLS_TCB_SIZE)
 	    & __static_tls_align_m1;
-      assert (size > adj + TLS_TCB_SIZE);
 #elif defined(TLS_DTV_AT_TP)
-      adj = ((uintptr_t) attr->stackaddr - __static_tls_size)
+      adj = ((uintptr_t) stackaddr - __static_tls_size)
 	    & __static_tls_align_m1;
-      assert (size > adj);
 #endif
+
+      /* The descriptor and the static TLS block come out of a stack the
+	 user provides, and the alignment of the block with them; make
+	 sure enough is left.  */
+      if (size < adj + STACK_TLS_SIZE + MINIMAL_REST_STACK)
+	return EINVAL;
 
       /* The user provided some memory.  Let's hope it matches the
 	 size...  We do not allocate guard pages if the user provided
 	 the stack.  It is the user's responsibility to do this if it
 	 is wanted.  */
 #if defined(TLS_TCB_AT_TP)
-      pd = (struct pthread *) ((uintptr_t) attr->stackaddr
+      pd = (struct pthread *) ((uintptr_t) stackaddr
 			       - TLS_TCB_SIZE - adj);
 #elif defined(TLS_DTV_AT_TP)
-      pd = (struct pthread *) (((uintptr_t) attr->stackaddr
+      pd = (struct pthread *) (((uintptr_t) stackaddr
 			        - __static_tls_size - adj)
 			       - TLS_PRE_TCB_SIZE);
 #endif
@@ -401,7 +450,7 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
       pd->specific[0] = pd->specific_1stblock;
 
       /* Remember the stack-related values.  */
-      pd->stackblock = (char *) attr->stackaddr - size;
+      pd->stackblock = (char *) stackaddr - size;
       pd->stackblock_size = size;
 
       /* This is a user-provided stack.  It will not be queued in the
@@ -425,11 +474,16 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
       THREAD_SYSINFO(pd) = THREAD_SELF_SYSINFO;
 #endif
 
-      /* Allocate the DTV for this thread.  */
+      /* Allocate the DTV for this thread.  Hold the TLS lock until the
+	 thread is on the list, so that a dlopen that places a module in
+	 static TLS meanwhile does not miss it: neither here, which ran
+	 too early, nor in __pthread_init_static_tls.  */
+      _dl_tls_lock_hook (1);
       if (_dl_allocate_tls (TLS_TPADJ (pd)) == NULL)
 	{
 	  /* Something went wrong.  */
 	  assert (errno == ENOMEM);
+	  _dl_tls_lock_hook (0);
 	  return EAGAIN;
 	}
 
@@ -441,6 +495,7 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
       list_add (&pd->list, &__stack_user);
 
       lll_unlock (stack_cache_lock, LLL_PRIVATE);
+      _dl_tls_lock_hook (0);
     }
   else
     {
@@ -458,13 +513,59 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
 	size += pagesize_m1 + 1;
 #endif
 
-      /* Adjust the stack size for alignment.  */
-      size &= ~__static_tls_align_m1;
+      /* The static TLS block and the thread descriptor at the top of
+	 the mapping come on top of the requested stack too, as musl does.
+	 Not without an MMU: the kernel rounds every mapping up to a power
+	 of two there, and anything on top of a power-of-two size would
+	 ask for twice the contiguous memory.  */
+#ifdef __ARCH_USE_MMU__
+      size_t tls_cost = STACK_TLS_SIZE + __static_tls_align_m1;
+# ifdef _STACK_GROWS_UP
+      /* The guard below the descriptor starts on a page boundary.  With
+	 the stack and the part above it whole pages, that is above the
+	 requested stack.  */
+      if (size + pagesize_m1 < size)
+	/* Arithmetic overflow.  */
+	return EINVAL;
+      size = (size + pagesize_m1) & ~pagesize_m1;
+      tls_cost = (tls_cost + pagesize_m1) & ~pagesize_m1;
+# endif
+#else
+      size_t tls_cost = 0;
+#endif
+      if (size + tls_cost + __static_tls_align_m1 < size)
+	/* Arithmetic overflow, the rounding below counted in.  */
+	return EINVAL;
+      size += tls_cost;
+
+      /* Adjust the stack size for alignment -- up, not down.  The
+	 descriptor's address is rounded down to the static TLS
+	 alignment below, which takes up to that much less one from the
+	 stack; rounding the size down here would take the same amount a
+	 second time.  */
+      size = (size + __static_tls_align_m1) & ~__static_tls_align_m1;
       assert (size != 0);
 
       /* Make sure the size of the stack is enough for the guard and
 	 eventually the thread descriptor.  */
       guardsize = (attr->guardsize + pagesize_m1) & ~pagesize_m1;
+      if (guardsize < attr->guardsize)
+	/* Arithmetic overflow.  */
+	return EINVAL;
+#ifndef __ARCH_USE_MMU__
+      /* Nothing can protect a guard without an MMU, it is only a cushion
+	 for a small overflow.  Keep it to one page -- a large one would
+	 take contiguous memory, which a noMMU system lacks -- and report
+	 the page, not the request.  */
+      if (guardsize > pagesize_m1 + 1)
+	guardsize = pagesize_m1 + 1;
+#else
+      /* The guard comes on top of the requested stack, not out of it.  */
+      if (size + guardsize < guardsize)
+	/* Arithmetic overflow.  */
+	return EINVAL;
+      size += guardsize;
+#endif
       if (__builtin_expect (size < ((guardsize + __static_tls_size
 				     + MINIMAL_REST_STACK + pagesize_m1)
 				    & ~pagesize_m1),
@@ -526,7 +627,11 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
 
 	  /* Place the thread descriptor at the end of the stack.  */
 #if defined(TLS_TCB_AT_TP)
-	  pd = (struct pthread *) ((char *) mem + size - coloring) - 1;
+	  /* The static TLS blocks lie below the thread pointer at offsets
+	     that assume it to be aligned like the most aligned of them.  */
+	  pd = (struct pthread *) ((((uintptr_t) mem + size - coloring)
+				    - TLS_TCB_SIZE)
+				   & ~__static_tls_align_m1);
 #elif defined(TLS_DTV_AT_TP)
 	  pd = (struct pthread *) ((((uintptr_t) mem + size - coloring
 				    - __static_tls_size)
@@ -560,11 +665,14 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
 	  THREAD_SYSINFO(pd) = THREAD_SELF_SYSINFO;
 #endif
 
-	  /* Allocate the DTV for this thread.  */
+	  /* Allocate the DTV for this thread, under the TLS lock until
+	     the thread is on the list, as above.  */
+	  _dl_tls_lock_hook (1);
 	  if (_dl_allocate_tls (TLS_TPADJ (pd)) == NULL)
 	    {
 	      /* Something went wrong.  */
 	      assert (errno == ENOMEM);
+	      _dl_tls_lock_hook (0);
 
 	      /* Free the stack memory we just allocated.  */
 	      (void) munmap (mem, size);
@@ -580,6 +688,7 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
 	  stack_list_add (&pd->list, &stack_used);
 
 	  lll_unlock (stack_cache_lock, LLL_PRIVATE);
+	  _dl_tls_lock_hook (0);
 
 
 	  /* Note that all of the stack and the thread descriptor is
@@ -604,9 +713,7 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
 	  if (mprotect (guard, guardsize, PROT_NONE) != 0)
 	    {
 	      int err;
-#ifdef NEED_SEPARATE_REGISTER_STACK
 	    mprot_error:
-#endif
 	      err = errno;
 
 	      lll_lock (stack_cache_lock, LLL_PRIVATE);
@@ -637,11 +744,11 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
 	{
 	  /* The old guard area is too large.  */
 
-#ifdef NEED_SEPARATE_REGISTER_STACK
+#ifdef __ARCH_USE_MMU__
+# ifdef NEED_SEPARATE_REGISTER_STACK
 	  char *guard = mem + (((size - guardsize) / 2) & ~pagesize_m1);
 	  char *oldguard = mem + (((size - pd->guardsize) / 2) & ~pagesize_m1);
 
-#ifdef __ARCH_USE_MMU__
 	  if (oldguard < guard
 	      && mprotect (oldguard, guard - oldguard, prot) != 0)
 	    goto mprot_error;
@@ -650,22 +757,21 @@ allocate_stack (const struct pthread_attr *attr, struct pthread **pdp,
 			oldguard + pd->guardsize - guard - guardsize,
 			prot) != 0)
 	    goto mprot_error;
-#elif defined _STACK_GROWS_DOWN
+# elif defined _STACK_GROWS_DOWN
 	  if (mprotect ((char *) mem + guardsize, pd->guardsize - guardsize,
 			prot) != 0)
 	    goto mprot_error;
-#elif defined _STACK_GROWS_UP
+# elif defined _STACK_GROWS_UP
 	  if (mprotect ((char *) (((uintptr_t) pd - pd->guardsize) & ~pagesize_m1),
 			pd->guardsize - guardsize, prot) != 0)
 	    goto mprot_error;
-#endif
+# endif
 #endif
 
 	  pd->guardsize = guardsize;
 	}
-      /* The pthread_getattr_np() calls need to get passed the size
-	 requested in the attribute, regardless of how large the
-	 actually used guardsize is.  */
+      /* pthread_getattr_np() reports the guard as it was set up: the
+	 rounded request, one page at most without an MMU.  */
       pd->reported_guardsize = guardsize;
     }
 
@@ -780,6 +886,22 @@ __make_stacks_executable (void **stack_endp)
   return err;
 }
 
+static int
+reclaim_check_list (list_t *l, list_t *elem)
+{
+  if (l->next->prev != l)
+    {
+      assert (l->next->prev == elem);
+
+      elem->next = l->next;
+      elem->prev = l;
+      l->next = elem;
+
+      return 1;
+    }
+
+  return 0;
+}
 
 /* In case of a fork() call the memory allocation in the child will be
    the same but only one thread is running.  All stacks except that of
@@ -803,24 +925,8 @@ __reclaim_stacks (void)
 	{
 	  /* We always add at the beginning of the list.  So in this
 	     case we only need to check the beginning of these lists.  */
-	  int check_list (list_t *l)
-	  {
-	    if (l->next->prev != l)
-	      {
-		assert (l->next->prev == elem);
-
-		elem->next = l->next;
-		elem->prev = l;
-		l->next = elem;
-
-		return 1;
-	      }
-
-	    return 0;
-	  }
-
-	  if (check_list (&stack_used) == 0)
-	    (void) check_list (&stack_cache);
+	  if (reclaim_check_list (&stack_used, elem) == 0)
+	    (void) reclaim_check_list (&stack_cache, elem);
 	}
       else
 	{
@@ -839,6 +945,11 @@ __reclaim_stacks (void)
 	{
 	  /* This marks the stack as free.  */
 	  curp->tid = 0;
+
+	  /* The thread may have been changing its DTV, which it does
+	     without a lock.  Leave the DTV and its blocks behind;
+	     get_cached_stack makes a new one.  */
+	  GET_DTV (TLS_TPADJ (curp)) = NULL;
 
 	  /* Account for the size of the stack.  */
 	  stack_cache_actsize += curp->stackblock_size;
@@ -933,6 +1044,66 @@ setxid_unmark_thread (struct xid_command *cmdp, struct pthread *t)
   /* Release the futex just in case.  */
   t->setxid_futex = 1;
   lll_futex_wake (&t->setxid_futex, 1, LLL_PRIVATE);
+}
+
+
+struct xid_command *__xidcmd attribute_hidden;
+
+/* setuid and the like reach the other threads with SIGSETXID; this is the
+   handler.  */
+static void
+sighandler_setxid (int sig, siginfo_t *si, void *ctx)
+{
+
+  /* Safety check.  It would be possible to call this function for
+     other signals and send a signal from another process.  This is not
+     correct and might even be a security problem.  Try to catch as
+     many incorrect invocations as possible.  */
+  if (sig != SIGSETXID
+      || si->si_pid != getpid()
+      || si->si_code != SI_TKILL)
+    return;
+
+  INTERNAL_SYSCALL_DECL (err);
+  INTERNAL_SYSCALL_NCS (__xidcmd->syscall_no, err, 3, __xidcmd->id[0],
+			__xidcmd->id[1], __xidcmd->id[2]);
+
+  /* Reset the SETXID flag.  */
+  struct pthread *self = THREAD_SELF;
+  int flags, newval;
+  do
+    {
+      flags = THREAD_GETMEM (self, cancelhandling);
+      newval = THREAD_ATOMIC_CMPXCHG_VAL (self, cancelhandling,
+					  flags & ~SETXID_BITMASK, flags);
+    }
+  while (flags != newval);
+
+  /* And release the futex.  */
+  self->setxid_futex = 1;
+  lll_futex_wake (&self->setxid_futex, 1, LLL_PRIVATE);
+
+  if (atomic_decrement_val (&__xidcmd->cntr) == 0)
+    lll_futex_wake (&__xidcmd->cntr, 1, LLL_PRIVATE);
+}
+
+
+/* Install the SIGSETXID handler, once.  pthread_create calls it before
+   the first thread starts: until then __nptl_setxid has no other thread
+   to tell.  */
+static void
+setxid_init (void)
+{
+  static int installed;
+  struct sigaction sa;
+
+  if (installed)
+    return;
+  __sigemptyset (&sa.sa_mask);
+  sa.sa_sigaction = sighandler_setxid;
+  sa.sa_flags = SA_SIGINFO | SA_RESTART;
+  (void) __libc_sigaction (SIGSETXID, &sa, NULL);
+  installed = 1;
 }
 
 
@@ -1065,7 +1236,6 @@ __nptl_setxid (struct xid_command *cmdp)
 static inline void __attribute__((always_inline))
 init_one_static_tls (struct pthread *curp, struct link_map *map)
 {
-  dtv_t *dtv = GET_DTV (TLS_TPADJ (curp));
 # if defined(TLS_TCB_AT_TP)
   void *dest = (char *) curp - map->l_tls_offset;
 # elif defined(TLS_DTV_AT_TP)
@@ -1074,9 +1244,8 @@ init_one_static_tls (struct pthread *curp, struct link_map *map)
 #  error "Either TLS_TCB_AT_TP or TLS_DTV_AT_TP must be defined"
 # endif
 
-  /* Fill in the DTV slot so that a later LD/GD access will find it.  */
-  dtv[map->l_tls_modid].pointer.val = dest;
-  dtv[map->l_tls_modid].pointer.is_static = true;
+  /* The DTV slot is __tls_get_addr's to fill: the thread's DTV may not
+     reach it yet.  */
 
   /* Initialize the memory.  */
   memset (mempcpy (dest, map->l_tls_initimage, map->l_tls_initimage_size),

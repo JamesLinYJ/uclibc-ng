@@ -82,22 +82,14 @@ libc_hidden_proto(munmap)
    (and sets errno).  */
 extern int mprotect (void *__addr, size_t __len, int __prot) __THROW;
 
-#ifdef __ARCH_USE_MMU__
-
 /* Synchronize the region starting at ADDR and extending LEN bytes with the
    file it maps.  Filesystem operations on a file being mapped are
    unpredictable before this is done.  Flags are from the MS_* set.
+   Without an MMU there is nothing to write back and it returns 0.
 
    This function is a cancellation point and therefore not marked with
    __THROW.  */
 extern int msync (void *__addr, size_t __len, int __flags);
-
-#else
-
-/* On no-mmu systems you can't have real private mappings.  */
-static __inline__ int msync (void *__addr, size_t __len, int __flags) { return 0; }
-
-#endif
 
 #ifdef __ARCH_USE_MMU__
 #if defined __USE_BSD && (defined __UCLIBC_LINUX_SPECIFIC__ || defined __UCLIBC_HAS_THREADS_NATIVE__)
@@ -176,6 +168,31 @@ extern int shm_open (const char *__name, int __oflag, mode_t __mode);
 
 /* Remove shared memory segment.  */
 extern int shm_unlink (const char *__name);
+
+#if defined __USE_XOPEN2K && defined __UCLIBC_HAS_ADVANCED_REALTIME__
+/* Typed memory objects.  Linux has none, so these only report that.
+   Note that neither _POSIX_TYPED_MEMORY_OBJECTS nor sysconf says so:
+   <unistd.h> leaves the macro undefined and sysconf has no case for
+   _SC_TYPED_MEMORY_OBJECTS.  */
+# define POSIX_TYPED_MEM_ALLOCATE	0x01
+# define POSIX_TYPED_MEM_ALLOCATE_CONTIG 0x02
+# define POSIX_TYPED_MEM_MAP_ALLOCATABLE 0x04
+
+struct posix_typed_mem_info
+{
+  size_t posix_tmi_length;
+};
+
+extern int posix_mem_offset (const void *__restrict __addr, size_t __len,
+			     off_t *__restrict __off,
+			     size_t *__restrict __contig_len,
+			     int *__restrict __fildes) __THROW;
+extern int posix_typed_mem_get_info (int __fildes,
+				     struct posix_typed_mem_info *__info)
+     __THROW;
+extern int posix_typed_mem_open (const char *__name, int __oflag,
+				 int __tflag);
+#endif
 
 __END_DECLS
 

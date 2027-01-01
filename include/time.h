@@ -26,6 +26,10 @@
 # define _TIME_H	1
 # include <features.h>
 
+#ifdef __USE_ISOC23
+# define __STDC_VERSION_TIME_H__	202311L
+#endif
+
 __BEGIN_DECLS
 
 #endif
@@ -108,7 +112,8 @@ typedef __timer_t timer_t;
 
 #if !defined __timespec_defined &&				\
     ((defined _TIME_H &&					\
-      (defined __USE_POSIX199309 || defined __USE_MISC)) ||	\
+      (defined __USE_POSIX199309 || defined __USE_MISC	\
+       || defined __USE_ISOC11)) ||				\
       defined __need_timespec)
 # define __timespec_defined	1
 
@@ -217,6 +222,14 @@ extern char *strptime (const char *__restrict __s,
      __THROW;
 # endif
 
+# ifdef __USE_XOPEN_EXTENDED
+/* Why getdate failed, 1 to 8: see getdate in POSIX.  */
+extern int getdate_err;
+
+/* Parse STRING against the templates in the file DATEMSK names.  */
+extern struct tm *getdate (const char *__string);
+# endif
+
 #ifdef __UCLIBC_HAS_XLOCALE__
 # ifdef __USE_XOPEN2K8
 /* Similar to the two functions above but take the information from
@@ -250,7 +263,7 @@ extern struct tm *localtime (const time_t *__timer) __THROW;
 libc_hidden_proto(localtime)
 __END_NAMESPACE_STD
 
-# if defined __USE_POSIX || defined __USE_MISC
+# if defined __USE_POSIX || defined __USE_MISC || defined __USE_ISOC23
 /* Return the `struct tm' representation of *TIMER in UTC,
    using *TP to store the result.  */
 extern struct tm *gmtime_r (const time_t *__restrict __timer,
@@ -317,7 +330,7 @@ libc_hidden_proto(stime)
   ((year) % 4 == 0 && ((year) % 100 != 0 || (year) % 400 == 0))
 
 
-# ifdef __USE_MISC
+# if defined __USE_MISC || defined __USE_ISOC23
 /* Miscellaneous functions many Unices inherited from the public domain
    localtime package.  These are included only for compatibility.  */
 
@@ -390,6 +403,21 @@ extern int timer_gettime (timer_t __timerid, struct itimerspec *__value)
 extern int timer_getoverrun (timer_t __timerid) __THROW;
 #  endif /* __UCLIBC_HAS_REALTIME__ */
 # endif /* __USE_POSIX199309 */
+
+# ifdef __USE_ISOC11
+/* Time base for timespec_get: the calendar time, as CLOCK_REALTIME.  */
+#  define TIME_UTC	1
+
+/* Set TS to the current time of BASE; return BASE, or 0 on failure.  */
+extern int timespec_get (struct timespec *__ts, int __base)
+     __THROW __nonnull ((1));
+
+#  ifdef __USE_ISOC23
+/* Set TS, if not null, to the resolution of BASE; return BASE, or 0 if
+   BASE is not supported.  */
+extern int timespec_getres (struct timespec *__ts, int __base) __THROW;
+#  endif
+# endif
 
 __END_DECLS
 

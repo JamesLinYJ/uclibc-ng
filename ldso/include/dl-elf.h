@@ -29,7 +29,7 @@ static __inline__ void _dl_unmap_cache(void) { }
 #endif
 
 /* Function prototypes for non-static stuff in elfinterp.c */
-extern void _dl_parse_lazy_relocation_information(struct dyn_elf *rpnt,
+extern int _dl_parse_lazy_relocation_information(struct dyn_elf *rpnt,
 	unsigned long rel_addr, unsigned long rel_size);
 extern int _dl_parse_relocation_information(struct dyn_elf *rpnt,
 	struct r_scope_elem *scope, unsigned long rel_addr, unsigned long rel_size);
@@ -117,6 +117,11 @@ extern void _dl_protect_relro (struct elf_resolve *l);
 # define DT_GNU_HASH_IDX DT_RELCONT_IDX
 #endif
 
+#if defined __LDSO_GNU_HASH_SUPPORT__ && !defined ELF_MACHINE_GNU_HASH_TAG
+/* The tag of the GNU hash table; MIPS has its own (DT_MIPS_XHASH) */
+# define ELF_MACHINE_GNU_HASH_TAG DT_GNU_HASH
+#endif
+
 #ifdef __LDSO_PRELINK_SUPPORT__
 /* GNU prelink comes just after the GNU hash if present */
 #define DT_GNU_PRELINKED_IDX  (DT_GNU_HASH_IDX + 1)
@@ -131,13 +136,19 @@ extern unsigned int _dl_parse_dynamic_info(ElfW(Dyn) *dpnt, unsigned long dynami
                                            void *debug_addr, DL_LOADADDR_TYPE load_off);
 
 static __always_inline
-unsigned int __dl_parse_dynamic_info(ElfW(Dyn) *dpnt, unsigned long dynamic_info[],
+unsigned int __dl_parse_dynamic_info(ElfW(Dyn) *dyn_start, unsigned long dynamic_info[],
                                      void *debug_addr, DL_LOADADDR_TYPE load_off)
 {
 	unsigned int rtld_flags = 0;
-	ElfW(Dyn) *dyn_start = dpnt;
+	ElfW(Dyn) *dpnt = dyn_start;
 
 	for (; dpnt->d_tag; dpnt++) {
+#ifdef __LDSO_GNU_HASH_SUPPORT__
+		if (dpnt->d_tag == ELF_MACHINE_GNU_HASH_TAG) {
+			dynamic_info[DT_GNU_HASH_IDX] = dpnt->d_un.d_ptr;
+			continue;
+		}
+#endif
 		if (dpnt->d_tag < DT_NUM) {
 			dynamic_info[dpnt->d_tag] = dpnt->d_un.d_val;
 #ifndef __mips__
@@ -170,10 +181,6 @@ unsigned int __dl_parse_dynamic_info(ElfW(Dyn) *dpnt, unsigned long dynamic_info
 				if (dpnt->d_un.d_val & DF_1_NODELETE)
 					rtld_flags |= RTLD_NODELETE;
 			}
-#ifdef __LDSO_GNU_HASH_SUPPORT__
-			if (dpnt->d_tag == DT_GNU_HASH)
-				dynamic_info[DT_GNU_HASH_IDX] = dpnt->d_un.d_ptr;
-#endif
 #ifdef __LDSO_PRELINK_SUPPORT__
 			if (dpnt->d_tag == DT_GNU_PRELINKED)
 				dynamic_info[DT_GNU_PRELINKED_IDX] = dpnt->d_un.d_val;
@@ -203,7 +210,7 @@ unsigned int __dl_parse_dynamic_info(ElfW(Dyn) *dpnt, unsigned long dynamic_info
 	/* Don't adjust .dynamic unnecessarily.  For FDPIC targets,
 	   we'd have to walk all the loadsegs to find out if it was
 	   actually unnecessary, so skip this optimization.  */
-#if !defined __FRV_FDPIC__ && !defined __BFIN_FDPIC__ && !defined __DSBT__ && !defined __FDPIC__
+#if !defined __FRV_FDPIC__ && !defined __BFIN_FDPIC__ && !defined __SH_FDPIC__ && !defined __DSBT__ && !defined __FDPIC__
 	if (load_off != 0)
 #endif
 	{
@@ -216,11 +223,12 @@ unsigned int __dl_parse_dynamic_info(ElfW(Dyn) *dpnt, unsigned long dynamic_info
 #ifdef __LDSO_GNU_HASH_SUPPORT__
 		ADJUST_DYN_INFO(DT_GNU_HASH_IDX, load_off);
 #endif
-#if defined __i386__ || defined __nios2__
-		/* libgcc's unwinder reads DT_PLTGOT out of the section itself
-		   for the DW_EH_PE_datarel base, and only on these two
-		   targets; elsewhere the section is left alone -- on mips it
-		   is even read-only, like the DT_DEBUG store above.  */
+#if defined __i386__ || defined __ia64__ || defined __nios2__
+		/* libgcc's unwinder reads DT_PLTGOT out of the section itself,
+		   for the DW_EH_PE_datarel base on i386 and nios2 and for the
+		   gp of the object on ia64, which it finds the personality
+		   routine with; elsewhere the section is left alone -- on mips
+		   it is even read-only, like the DT_DEBUG store above.  */
 		if (dynamic_info[DT_PLTGOT]) {
 			ElfW(Dyn) *dp;
 

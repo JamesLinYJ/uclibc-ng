@@ -24,6 +24,10 @@
 #include <unistd.h>
 #include <sys/param.h>
 #include <sys/resource.h>
+#ifdef __PTHREADS_STACK_SIZE_FROM_ELF__
+# include <link.h>
+# include <sys/auxv.h>
+#endif
 #include <pthreadP.h>
 #include <atomic.h>
 #include <ldsodefs.h>
@@ -34,6 +38,15 @@
 #include <lowlevellock.h>
 #include <bits/kernel-features.h>
 #include <stdio.h>
+#include "internal/dl_malloc.h"
+
+#ifdef SHARED
+/* ld.so's allocator hooks.  */
+extern void *(*_dl_malloc_function) (size_t);
+extern void *(*_dl_realloc_function) (void *, size_t);
+extern void (*_dl_free_function) (void *);
+extern void *(*_dl_memalign_function) (size_t, size_t);
+#endif
 
 /* Size and alignment of static TLS block.  */
 size_t __static_tls_size;
@@ -57,96 +70,10 @@ int __have_futex_clock_realtime;
 #define __set_futex_clock_realtime() do { } while (0)
 #endif
 
-/* Version of the library, used in libthread_db to detect mismatches.  */
-static const char nptl_version[] __attribute_used__ = VERSION;
-
-/* For asynchronous cancellation we use a signal.  This is the handler.  */
-static void
-sigcancel_handler (int sig, siginfo_t *si, void *ctx)
-{
-
-  /* Safety check.  It would be possible to call this function for
-     other signals and send a signal from another process.  This is not
-     correct and might even be a security problem.  Try to catch as
-     many incorrect invocations as possible.  */
-  if (sig != SIGCANCEL
-      || si->si_pid != getpid()
-      || si->si_code != SI_TKILL)
-    return;
-
-  struct pthread *self = THREAD_SELF;
-
-  int oldval = THREAD_GETMEM (self, cancelhandling);
-  while (1)
-    {
-      /* We are canceled now.  When canceled by another thread this flag
-	 is already set but if the signal is directly send (internally or
-	 from another process) is has to be done here.  */
-      int newval = oldval | CANCELING_BITMASK | CANCELED_BITMASK;
-
-      if (oldval == newval || (oldval & EXITING_BITMASK) != 0)
-	/* Already canceled or exiting.  */
-	break;
-
-      int curval = THREAD_ATOMIC_CMPXCHG_VAL (self, cancelhandling, newval,
-					      oldval);
-      if (curval == oldval)
-	{
-	  /* Set the return value.  */
-	  THREAD_SETMEM (self, result, PTHREAD_CANCELED);
-
-	  /* Make sure asynchronous cancellation is still enabled.  */
-	  if ((newval & CANCELTYPE_BITMASK) != 0)
-	    /* Run the registered destructors and terminate the thread.  */
-	    __do_cancel ();
-
-	  break;
-	}
-
-      oldval = curval;
-    }
-}
-
-
-struct xid_command *__xidcmd attribute_hidden;
-
-/* For asynchronous cancellation we use a signal.  This is the handler.  */
-static void
-sighandler_setxid (int sig, siginfo_t *si, void *ctx)
-{
-
-  /* Safety check.  It would be possible to call this function for
-     other signals and send a signal from another process.  This is not
-     correct and might even be a security problem.  Try to catch as
-     many incorrect invocations as possible.  */
-  if (sig != SIGSETXID
-      || si->si_pid != getpid()
-      || si->si_code != SI_TKILL)
-    return;
-
-  INTERNAL_SYSCALL_DECL (err);
-  INTERNAL_SYSCALL_NCS (__xidcmd->syscall_no, err, 3, __xidcmd->id[0],
-			__xidcmd->id[1], __xidcmd->id[2]);
-
-  /* Reset the SETXID flag.  */
-  struct pthread *self = THREAD_SELF;
-  int flags, newval;
-  do
-    {
-      flags = THREAD_GETMEM (self, cancelhandling);
-      newval = THREAD_ATOMIC_CMPXCHG_VAL (self, cancelhandling,
-					  flags & ~SETXID_BITMASK, flags);
-    }
-  while (flags != newval);
-
-  /* And release the futex.  */
-  self->setxid_futex = 1;
-  lll_futex_wake (&self->setxid_futex, 1, LLL_PRIVATE);
-
-  if (atomic_decrement_val (&__xidcmd->cntr) == 0)
-    lll_futex_wake (&__xidcmd->cntr, 1, LLL_PRIVATE);
-}
-
+/* Version of the library, used in libthread_db to detect mismatches.
+   Exported, like glibc's, so that libthread_db finds it in a stripped
+   libc as well: it is the first symbol td_ta_new looks up.  */
+const char __nptl_version[] = VERSION;
 
 /* When using __thread for this, we do it in libc so as not
    to give libpthread its own TLS segment just for this.  */
@@ -250,28 +177,14 @@ __pthread_initialize_minimal_internal (void)
      had to set __nptl_initial_report_events.  Propagate its setting.  */
   THREAD_SETMEM (pd, report_events, __nptl_initial_report_events);
 
-  /* Install the cancellation signal handler.  If for some reason we
-     cannot install the handler we do not abort.  Maybe we should, but
-     it is only asynchronous cancellation which is affected.  */
-  struct sigaction sa;
-  sa.sa_sigaction = sigcancel_handler;
-  sa.sa_flags = SA_SIGINFO;
-  __sigemptyset (&sa.sa_mask);
-
-  (void) __libc_sigaction (SIGCANCEL, &sa, NULL);
-
-  /* Install the handle to change the threads' uid/gid.  */
-  sa.sa_sigaction = sighandler_setxid;
-  sa.sa_flags = SA_SIGINFO | SA_RESTART;
-
-  (void) __libc_sigaction (SIGSETXID, &sa, NULL);
-
-  /* The parent process might have left the signals blocked.  Just in
-     case, unblock it.  We reuse the signal mask in the sigaction
-     structure.  It is already cleared.  */
-  __sigaddset (&sa.sa_mask, SIGCANCEL);
-  __sigaddset (&sa.sa_mask, SIGSETXID);
-  (void) INTERNAL_SYSCALL (rt_sigprocmask, err, 4, SIG_UNBLOCK, &sa.sa_mask,
+  /* The handlers for SIGCANCEL and SIGSETXID come with pthread_cancel and
+     pthread_create, which are what make them needed.  The parent process
+     might have left the signals blocked; just in case, unblock them.  */
+  sigset_t mask;
+  __sigemptyset (&mask);
+  __sigaddset (&mask, SIGCANCEL);
+  __sigaddset (&mask, SIGSETXID);
+  (void) INTERNAL_SYSCALL (rt_sigprocmask, err, 4, SIG_UNBLOCK, &mask,
 			   NULL, _NSIG / 8);
 
   /* Get the size of the static and alignment requirements for the TLS
@@ -303,13 +216,38 @@ __pthread_initialize_minimal_internal (void)
   if (limit.rlim_cur > __PTHREADS_STACK_DEFAULT_SIZE__)
     limit.rlim_cur = __PTHREADS_STACK_DEFAULT_SIZE__;
 
+#ifdef __PTHREADS_STACK_SIZE_FROM_ELF__
+  /* A stack size the program was linked with (-z stack-size) wins, in
+     either direction.  No auxiliary vector (FLAT) gives no headers;
+     getauxval sets errno then, which main must not see.  The bound
+     keeps the page rounding below from wrapping.  */
+  {
+    int saved_errno = errno;
+    const ElfW(Phdr) *ph = (const ElfW(Phdr) *) getauxval (AT_PHDR);
+    unsigned long int n = getauxval (AT_PHNUM);
+
+    __set_errno (saved_errno);
+    for (; ph != NULL && n > 0; ph++, n--)
+      if (ph->p_type == PT_GNU_STACK)
+	{
+	  if (ph->p_memsz != 0 && ph->p_memsz <= SIZE_MAX / 2)
+	    {
+	      limit.rlim_cur = ph->p_memsz;
+	      if (limit.rlim_cur < PTHREAD_STACK_MIN)
+		limit.rlim_cur = PTHREAD_STACK_MIN;
+	    }
+	  break;
+	}
+  }
+#endif
+
   /* Make sure it meets the minimum size that allocate_stack
      (allocatestack.c) will demand, which depends on the page size.  */
   #ifdef SHARED
   extern size_t GLRO(dl_pagesize);
   const uintptr_t pagesz = GLRO(dl_pagesize);
   #else
-  const uintptr_t pagesz = sysconf (_SC_PAGESIZE);
+  const uintptr_t pagesz = getpagesize ();
   #endif
   const size_t minstack = pagesz + __static_tls_size + MINIMAL_REST_STACK;
   if (limit.rlim_cur < minstack)
@@ -324,29 +262,27 @@ __pthread_initialize_minimal_internal (void)
   *__libc_dl_error_tsd () = *(*GL(dl_error_catch_tsd)) ();
   GL(dl_error_catch_tsd) = &__libc_dl_error_tsd;
 
-#endif
+  /* No thread exists yet and nothing holds the lock, so ld.so can switch
+     from not locking at all to the real lock here.  */
+  GL(dl_tls_lock_fn) = &_dl_tls_lock_hook;
 
-  GL(dl_init_static_tls) = &__pthread_init_static_tls;
+  /* From here ld.so allocates with libc's own malloc, not with one the
+     program brings along: fork takes the TLS lock after the atfork
+     handlers, and the handler of such a malloc locks its arenas.  */
+  _dl_malloc_function = __libc_dl_malloc;
+  _dl_realloc_function = __libc_dl_realloc;
+  _dl_free_function = __libc_dl_free;
+  _dl_memalign_function = __libc_dl_memalign;
+#endif
 
   /* Register the fork generation counter with the libc.  */
 #ifndef TLS_MULTIPLE_THREADS_IN_TCB
   __libc_multiple_threads_ptr =
 #endif
-    __libc_pthread_init (&__fork_generation, __reclaim_stacks);
+    __libc_pthread_init (&__fork_generation);
 
   /* Determine whether the machine is SMP or not.  */
   __is_smp = is_smp_system ();
-
-  /* uClibc-specific stdio initialization for threads. */
-  {
-    FILE *fp;
-    _stdio_user_locking = 0;       /* 2 if threading not initialized */
-    for (fp = _stdio_openlist; fp != NULL; fp = fp->__nextopen) {
-      if (fp->__user_locking != 1) {
-        fp->__user_locking = 0;
-      }
-    }
-  }
 }
 strong_alias (__pthread_initialize_minimal_internal,
 	      __pthread_initialize_minimal)
@@ -354,5 +290,11 @@ strong_alias (__pthread_initialize_minimal_internal,
 size_t
 __pthread_get_minstack (const pthread_attr_t *attr)
 {
-  return __static_tls_size + PTHREAD_STACK_MIN;
+#ifdef __ARCH_USE_MMU__
+  /* Static TLS, the descriptor and the guard come on top of the size.  */
+  return PTHREAD_STACK_MIN;
+#else
+  /* Without an MMU they come out of it; the guard is one page there.  */
+  return __getpagesize () + __static_tls_size + PTHREAD_STACK_MIN;
+#endif
 }

@@ -81,8 +81,6 @@ int   _dl_debug_file      = 2;
 void **_dl_ldso_dsbt = NULL;
 #endif
 
-unsigned long attribute_hidden _dl_skip_args = 0;
-
 const char *_dl_progname = UCLIBC_LDSO;      /* The name of the executable being run */
 #include "dl-startup.c"
 #include "dl-symbols.c"
@@ -114,6 +112,10 @@ static unsigned int nlist; /* # items in init_fini_list */
 /* We need to take the address of _start instead of its FUNCDESC:
    declare it as void* to control the relocation emitted.  */
 extern void *_start;
+#elif defined(__hppa__) || defined(__ia64__)
+/* In C the address of a function is a plabel on hppa and a function
+   descriptor on ia64: declare _start as data to get at the code.  */
+extern char _start[];
 #else
 extern void _start(void);
 #endif
@@ -279,26 +281,23 @@ void _dl_free(void *p)
 #if defined(USE_TLS) && USE_TLS
 void *_dl_memalign(size_t __boundary, size_t __size)
 {
-	void *result;
-	int i = 0;
-	size_t delta;
-	size_t rounded = 0;
+	unsigned long result;
+	size_t rounded = 1;
 
 	if (_dl_memalign_function)
 		return (*_dl_memalign_function) (__boundary, __size);
 
-	while (rounded < __boundary) {
-		rounded = (1 << i++);
-	}
+	while (rounded < __boundary)
+		rounded <<= 1;
 
-	delta = (((size_t) _dl_malloc_addr + __size) & (rounded - 1));
+	/* Take the slack along and align inside it.  Padding first and then
+	   allocating does not work: _dl_malloc may switch to a fresh mapping
+	   in between, and the static TLS block wants up to a page.  */
+	result = (unsigned long) _dl_malloc(__size + rounded - 1);
+	if (result == 0)
+		return NULL;
 
-	if ((result = _dl_malloc(rounded - delta)) == NULL)
-		return result;
-
-	result = _dl_malloc(__size);
-
-	return result;
+	return (void *) ((result + rounded - 1) & ~(rounded - 1));
 }
 #endif
 
@@ -421,6 +420,65 @@ static void _dl_setup_progname(const char *argv0)
 	}
 }
 
+#ifdef __LDSO_STANDALONE_SUPPORT__
+/* ld.so was run as a program: drop the first SKIP arguments (ld.so itself
+   and its options) by sliding argv, envp and the auxiliary vector down
+   over them, as glibc does.  argc and argv stay where the kernel put them,
+   so the stack pointer does not move.  Returns the new envp.  */
+static char **_dl_start_args_adjust(char **argv, unsigned long skip)
+{
+	ElfW(Addr) *argcp = (ElfW(Addr) *) argv - 1;
+	char **dst = argv, **src = argv + skip, **envp;
+	ElfW(auxv_t) *auxv, *sauxv;
+
+	*argcp -= skip;
+	while ((*dst++ = *src++) != NULL)
+		;
+	envp = dst;
+	while ((*dst++ = *src++) != NULL)
+		;
+	/* Not from SRC: _dl_unsetenv may have shortened the environment.  */
+	auxv = (ElfW(auxv_t) *) dst;
+	sauxv = _dl_auxv_start;
+	_dl_auxv_start = auxv;
+	do {
+		auxv->a_type = sauxv->a_type;
+		auxv->a_un.a_val = sauxv->a_un.a_val;
+		sauxv++;
+	} while ((auxv++)->a_type != AT_NULL);
+
+	return envp;
+}
+
+/* Make the auxiliary vector describe PROG instead of ld.so, as if the
+   kernel had started PROG, in both the vector and _dl_auxvt.  */
+static void _dl_start_auxv_set_prog(struct elf_resolve *app)
+{
+	ElfW(auxv_t) *av;
+
+	for (av = _dl_auxv_start; av->a_type != AT_NULL; av++) {
+		switch (av->a_type) {
+		case AT_PHDR:
+			av->a_un.a_val = (ElfW(Addr)) app->ppnt;
+			break;
+		case AT_PHNUM:
+			av->a_un.a_val = app->n_phent;
+			break;
+		case AT_ENTRY:
+			av->a_un.a_val = app->l_entry;
+			break;
+		case AT_EXECFN:
+			av->a_un.a_val = (ElfW(Addr)) _dl_progname;
+			break;
+		default:
+			continue;
+		}
+		if (av->a_type < AUX_MAX_AT_ID)
+			_dl_auxvt[av->a_type] = *av;
+	}
+}
+#endif
+
 void *_dl_get_ready_to_run(struct elf_resolve *tpnt, DL_LOADADDR_TYPE load_addr,
 			  char **envp, char **argv
 			  DL_GET_READY_TO_RUN_EXTRA_PARMS)
@@ -443,8 +501,12 @@ void *_dl_get_ready_to_run(struct elf_resolve *tpnt, DL_LOADADDR_TYPE load_addr,
 	ElfW(Addr) relro_addr = 0;
 	size_t relro_size = 0;
 	struct r_scope_elem *global_scope;
+#ifdef __LDSO_STANDALONE_SUPPORT__
+	int standalone = 0;
+#endif
 	struct elf_resolve **local_scope;
-#if defined(__FDPIC__)
+#if defined(__FDPIC__) || defined(__hppa__) || defined(__ia64__)
+	/* ldso calls malloc and friends through function descriptors.  */
 	int rtype_class = ELF_RTYPE_CLASS_DLSYM;
 #else
 	int rtype_class = ELF_RTYPE_CLASS_PLT;
@@ -516,6 +578,10 @@ void *_dl_get_ready_to_run(struct elf_resolve *tpnt, DL_LOADADDR_TYPE load_addr,
 #ifdef __LDSO_LD_LIBRARY_PATH__
 		_dl_library_path = _dl_getenv("LD_LIBRARY_PATH", envp);
 #endif
+#if defined(USE_TLS) && USE_TLS
+		_dl_tls_static_surplus_size =
+			_dl_static_tls_surplus(_dl_getenv("LD_STATIC_TLS_EXTRA", envp));
+#endif
 	} else {
 		static const char unsecure_envvars[] =
 #ifdef EXTRA_UNSECURE_ENVVARS
@@ -550,14 +616,17 @@ void *_dl_get_ready_to_run(struct elf_resolve *tpnt, DL_LOADADDR_TYPE load_addr,
 	if (_start == (void *) _dl_auxvt[AT_ENTRY].a_un.a_val) {
 		ElfW(Addr) *aux_dat = (ElfW(Addr) *) argv;
 		int argc = (int) aux_dat[-1];
+		char **args = argv;
+		unsigned long skip = 0;
 
+		standalone = 1;
 		tpnt->libname = argv[0];
 		while (argc > 1)
 			if (! _dl_strcmp (argv[1], "--library-path") && argc > 2) {
 #ifdef __LDSO_LD_LIBRARY_PATH__
 				_dl_library_path = argv[2];
 #endif
-				_dl_skip_args += 2;
+				skip += 2;
 				argc -= 2;
 				argv += 2;
 			} else
@@ -588,9 +657,11 @@ of this helper program; chances are you did not intend to run this program.\n\
 			_dl_exit(1);
 		}
 
-		++_dl_skip_args;
+		++skip;
 		++argv;
 		_dl_progname = argv[0];
+		envp = _dl_start_args_adjust(args, skip);
+		argv = args;
 
 		_dl_symbol_tables = rpnt = _dl_zalloc(sizeof(struct dyn_elf));
 		/*
@@ -605,16 +676,10 @@ of this helper program; chances are you did not intend to run this program.\n\
 			_dl_dprintf(2, "can't load '%s'\n", _dl_progname);
 			_dl_exit(16);
 		}
-		/*
-		 * FIXME: it needs to properly handle a PIE executable
-		 * Usually for a main application, loadaddr is computed as difference
-		 * between auxvt entry points and phdr, so if it is not 0, that it is a
-		 * PIE executable. In this case instead we need to set the loadaddr to 0
-		 * because we are actually mapping the ELF for the main application by
-		 * ourselves. So the PIE case must be checked.
-		 */
-
+		_dl_start_auxv_set_prog(app_tpnt);
 		app_tpnt->rtld_flags = unlazy | RTLD_GLOBAL;
+		/* Mapped like a library, but it is the program.  */
+		app_tpnt->libtype = elf_executable;
 
 		/*
 		 * This is used by gdb to locate the chain of shared libraries that are
@@ -625,7 +690,13 @@ of this helper program; chances are you did not intend to run this program.\n\
 		for (i = 0; i < app_tpnt->n_phent; i++, ppnt++) {
 			if (ppnt->p_type == PT_DYNAMIC) {
 				dpnt = (ElfW(Dyn) *) DL_RELOC_ADDR(app_tpnt->loadaddr, ppnt->p_vaddr);
-				_dl_parse_dynamic_info(dpnt, app_tpnt->dynamic_info, debug_addr, app_tpnt->loadaddr);
+				/* Only DT_DEBUG: parsing again would undo what
+				   INIT_GOT relocated when PROG was loaded.  */
+#ifndef __mips__
+				for (; dpnt->d_tag != DT_NULL; dpnt++)
+					if (dpnt->d_tag == DT_DEBUG)
+						dpnt->d_un.d_val = (unsigned long) debug_addr;
+#endif
 			}
 		}
 
@@ -1402,6 +1473,11 @@ of this helper program; chances are you did not intend to run this program.\n\
 	_dl_debug_addr->r_state = RT_ADD;
 	_dl_debug_state();
 
+	/* Look up the vDSO entry points before the first constructor runs, so that
+	   clock_gettime() / gettimeofday() in DT_PREINIT_ARRAY, DT_INIT and DT_INIT_ARRAY
+	   already use the vDSO instead of the syscall. LD_DEBUG ( vdso ) is parsed above.  */
+	load_vdso((void *)_dl_auxvt[AT_SYSINFO_EHDR].a_un.a_val, envp);
+
 	/* Run pre-initialization functions for the executable.  */
 	_dl_run_array_forward(_dl_loaded_modules->dynamic_info[DT_PREINIT_ARRAY],
 			      _dl_loaded_modules->dynamic_info[DT_PREINIT_ARRAYSZ],
@@ -1429,32 +1505,34 @@ of this helper program; chances are you did not intend to run this program.\n\
 		_dl_run_init_array(tpnt);
 	}
 
-	/* Find the real malloc function and make ldso functions use that from now on */
-	_dl_malloc_function = (void* (*)(size_t)) (intptr_t) _dl_find_hash(__C_SYMBOL_PREFIX__ "malloc",
-			global_scope, NULL, rtype_class, NULL);
+	/* Find the real malloc function and make ldso functions use that
+	   from now on, unless libc already handed over its own (NPTL).  */
+	if (_dl_malloc_function == NULL) {
+		_dl_malloc_function = (void* (*)(size_t)) (intptr_t) _dl_find_hash(__C_SYMBOL_PREFIX__ "malloc",
+				global_scope, NULL, rtype_class, NULL);
+		_dl_free_function = (void (*)(void *)) (intptr_t)
+			_dl_find_hash(__C_SYMBOL_PREFIX__ "free", global_scope, NULL, rtype_class, NULL);
 
 #if defined(USE_TLS) && USE_TLS
-	/* Find the real functions and make ldso functions use them from now on */
-	_dl_calloc_function = (void* (*)(size_t, size_t)) (intptr_t)
-		_dl_find_hash(__C_SYMBOL_PREFIX__ "calloc", global_scope, NULL, rtype_class, NULL);
+		/* Find the real functions and make ldso functions use them from now on */
+		_dl_calloc_function = (void* (*)(size_t, size_t)) (intptr_t)
+			_dl_find_hash(__C_SYMBOL_PREFIX__ "calloc", global_scope, NULL, rtype_class, NULL);
 
-	_dl_realloc_function = (void* (*)(void *, size_t)) (intptr_t)
-		_dl_find_hash(__C_SYMBOL_PREFIX__ "realloc", global_scope, NULL, rtype_class, NULL);
+		_dl_realloc_function = (void* (*)(void *, size_t)) (intptr_t)
+			_dl_find_hash(__C_SYMBOL_PREFIX__ "realloc", global_scope, NULL, rtype_class, NULL);
 
-	_dl_free_function = (void (*)(void *)) (intptr_t)
-		_dl_find_hash(__C_SYMBOL_PREFIX__ "free", global_scope, NULL, rtype_class, NULL);
-
-	_dl_memalign_function = (void* (*)(size_t, size_t)) (intptr_t)
-		_dl_find_hash(__C_SYMBOL_PREFIX__ "memalign", global_scope, NULL, rtype_class, NULL);
+		_dl_memalign_function = (void* (*)(size_t, size_t)) (intptr_t)
+			_dl_find_hash(__C_SYMBOL_PREFIX__ "memalign", global_scope, NULL, rtype_class, NULL);
 
 #endif
+	}
 
 	/* Notify the debugger that all objects are now mapped in.  */
 	_dl_debug_addr->r_state = RT_CONSISTENT;
 	_dl_debug_state();
 
 #ifdef __LDSO_STANDALONE_SUPPORT__
-	if (_start == (void *) _dl_auxvt[AT_ENTRY].a_un.a_val)
+	if (standalone)
 		return (void *) app_tpnt->l_entry;
 	else
 #endif

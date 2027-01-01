@@ -36,10 +36,12 @@
 # define O_CLOEXEC	02000000	/* Set close_on_exec.  */
 #endif
 
+#define __O_PATH	010000000
+
 #ifdef __USE_GNU
 # define O_DIRECT	00040000	/* Direct disk access.	*/
 # define O_NOATIME	01000000	/* Do not set atime.  */
-# define O_PATH		010000000  	/* Resolve pathname but do not open file.  */
+# define O_PATH		__O_PATH  	/* Resolve pathname but do not open file.  */
 # define O_TMPFILE      020200000	/* Atomically create nameless file.  */
 #endif
 
@@ -71,9 +73,11 @@
 # define F_SETLK	F_SETLK64  /* Set record locking info (non-blocking).*/
 # define F_SETLKW	F_SETLKW64 /* Set record locking info (blocking).  */
 #endif
-#define F_GETLK64	12	/* Get record locking info.  */
-#define F_SETLK64	13	/* Set record locking info (non-blocking).  */
-#define F_SETLKW64	14	/* Set record locking info (blocking).	*/
+/* 64-bit: the kernel implements 12/13/14 only for BITS_PER_LONG == 32
+   (fs/fcntl.c), so the large-file commands are the plain ones.  */
+#define F_GETLK64	5	/* Get record locking info.  */
+#define F_SETLK64	6	/* Set record locking info (non-blocking).  */
+#define F_SETLKW64	7	/* Set record locking info (blocking).	*/
 
 #if defined __USE_BSD || defined __USE_XOPEN2K
 # define F_SETOWN	8	/* Get owner of socket (receiver of SIGIO).  */

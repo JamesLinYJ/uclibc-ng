@@ -175,7 +175,7 @@ _dl_do_reloc (struct elf_resolve *tpnt, struct r_scope_elem *scope,
 		 * here, so all bases should be covered.
 		 */
 		if (unlikely (!symbol_addr && 
-			(ELF_ST_TYPE(symtab[symtab_index].st_info) != STT_TLS) &&
+			(ELF_ST_TYPE(symtab[symtab_index].st_info) != STT_TLS || !sym_ref.tpnt) &&
 			(ELF_ST_BIND(symtab[symtab_index].st_info) != STB_WEAK))) {
 			return 1;
 		}
@@ -289,10 +289,11 @@ _dl_do_lazy_reloc (struct elf_resolve *tpnt, struct r_scope_elem *scope,
 }
 #endif
 
-void _dl_parse_lazy_relocation_information(struct dyn_elf *rpnt,
+int _dl_parse_lazy_relocation_information(struct dyn_elf *rpnt,
 	unsigned long rel_addr, unsigned long rel_size)
 {
 	(void)_dl_parse(rpnt->dyn, &_dl_loaded_modules->symbol_scope, rel_addr, rel_size, _dl_do_reloc);
+	return 0;
 }
 
 int _dl_parse_relocation_information(struct dyn_elf *rpnt,

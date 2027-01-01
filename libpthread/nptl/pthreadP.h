@@ -199,6 +199,14 @@ extern int __pthread_tpp_change_priority (int prev_prio, int new_prio)
      attribute_hidden;
 extern int __pthread_current_priority (void) attribute_hidden;
 
+/* Lock waits on a given clock, lowlevelclocklock.c.  */
+extern int __lll_clocklock_wait (int *futex, clockid_t clockid,
+				 const struct timespec *abstime, int private)
+     attribute_hidden;
+extern int __lll_robust_clocklock_wait (int *futex, int id, clockid_t clockid,
+					const struct timespec *abstime,
+					int private) attribute_hidden;
+
 /* The library can run in debugging mode where it performs a lot more
    tests.  */
 extern int __pthread_debug attribute_hidden;
@@ -329,6 +337,9 @@ extern void __deallocate_stack (struct pthread *pd)
    function also re-initializes the lock for the stack cache.  */
 extern void __reclaim_stacks (void) attribute_hidden;
 
+/* Install the SIGCANCEL handler, once.  */
+extern void __pthread_sigcancel_init (void) attribute_hidden;
+
 /* Make all threads's stacks executable.  */
 extern int __make_stacks_executable (void **stack_endp)
      internal_function attribute_hidden;
@@ -353,11 +364,9 @@ hidden_proto (__nptl_death_event)
 
 /* Register the generation counter in the libpthread with the libc.  */
 #ifdef TLS_MULTIPLE_THREADS_IN_TCB
-extern void __libc_pthread_init (unsigned long int *ptr,
-				 void (*reclaim) (void));
+extern void __libc_pthread_init (unsigned long int *ptr);
 #else
-extern int *__libc_pthread_init (unsigned long int *ptr,
-				 void (*reclaim) (void));
+extern int *__libc_pthread_init (unsigned long int *ptr);
 
 /* Variable set to a nonzero value if more than one thread runs or ran.  */
 extern int __pthread_multiple_threads attribute_hidden;
@@ -402,6 +411,14 @@ extern int __pthread_mutex_cond_lock (pthread_mutex_t *__mutex)
 extern void __pthread_mutex_cond_lock_adjust (pthread_mutex_t *__mutex)
      attribute_hidden internal_function;
 extern int __pthread_mutex_unlock (pthread_mutex_t *__mutex);
+extern int __pthread_rwlock_clockrdlock_common (pthread_rwlock_t *__rwlock,
+						clockid_t __clockid,
+						const struct timespec *__abstime)
+     attribute_hidden;
+extern int __pthread_rwlock_clockwrlock_common (pthread_rwlock_t *__rwlock,
+						clockid_t __clockid,
+						const struct timespec *__abstime)
+     attribute_hidden;
 extern int __pthread_mutex_unlock_internal (pthread_mutex_t *__mutex)
      attribute_hidden;
 extern int __pthread_mutex_unlock_usercnt (pthread_mutex_t *__mutex,

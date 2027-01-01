@@ -109,8 +109,8 @@
 #define _POSIX_ASYNC_IO		1
 /* Alternative name for Unix98.  */
 #define _LFS_ASYNCHRONOUS_IO	1
-/* Support for prioritization is also available.  */
-#define _POSIX_PRIORITIZED_IO	200809L
+/* aio_reqprio is not used.  */
+#define _POSIX_PRIORITIZED_IO	-1
 
 /* The LFS support in asynchronous I/O is also available.  */
 #define _LFS64_ASYNCHRONOUS_IO	1
@@ -144,10 +144,8 @@
 /* We support spinlocks.  */
 #define _POSIX_SPIN_LOCKS	200809L
 
-#if 0 /* no support in uClibc (yet) */
 /* The `spawn' function family is supported.  */
 #define _POSIX_SPAWN	200809L
-#endif
 
 /* We have POSIX timers.  */
 #define _POSIX_TIMERS	200809L

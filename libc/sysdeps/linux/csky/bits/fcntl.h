@@ -38,10 +38,12 @@
 # define O_CLOEXEC     02000000 /* Set close_on_exec.  */
 #endif
 
+#define __O_PATH	010000000
+
 #ifdef __USE_GNU
 # define O_DIRECT      00040000	/* direct disk access hint */
 # define O_NOATIME     01000000 /* Do not set atime.  */
-# define O_PATH       010000000 /* Resolve pathname but do not open file.  */
+# define O_PATH       __O_PATH /* Resolve pathname but do not open file.  */
 # define O_TMPFILE    020200000 /* Atomically create nameless file.  */
 #endif
 
@@ -54,7 +56,7 @@
 #endif
 
 #ifdef __USE_LARGEFILE64
-# define O_LARGEFILE	0400000
+# define O_LARGEFILE	0100000	/* asm-generic; 0400000 is O_NOFOLLOW */
 #endif
 
 /* Values for the second argument to `fcntl'.  */

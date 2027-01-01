@@ -84,17 +84,21 @@ ifeq ($(UCLIBC_HAS_THREADS),y)
 CSRC- += raise.c
 endif
 ifeq ($(UCLIBC_HAS_THREADS_NATIVE),y)
-CSRC- += fork.c getpid.c
+CSRC- += fork.c
 CSRC- += $(if $(findstring =arm=,=$(TARGET_ARCH)=),vfork.c)
 CSRC- += $(if $(findstring =x86_64=,=$(TARGET_ARCH)=),vfork.c)
 CSRC- += $(if $(findstring =metag=,=$(TARGET_ARCH)=),vfork.c)
 endif
 # Cancellation points block in this multiplexer and must be unwindable.
 CFLAGS-__socketcall.c = -fasynchronous-unwind-tables
+# posix_close calls close, a cancellation point.  Without unwind
+# tables a thread cancelled in close cannot unwind through this
+# frame, and the caller's cleanup handlers never run.  gcc has them
+# on by default on x86 only.
+CFLAGS-posix_close.c = -fexceptions -fasynchronous-unwind-tables
 
 # xstatconv.c always built (old kernels need it even without ARCH_HAS_DEPRECATED_SYSCALLS)
-# stubbed out in mman.h
-CSRC-$(ARCH_USE_MMU) += msync.c
+
 # we need these internally: getdomainname.c
 CSRC-$(UCLIBC_BSD_SPECIFIC) += mincore.c setdomainname.c
 CSRC-$(UCLIBC_NTP_LEGACY) += ntp_gettime.c
@@ -110,7 +114,7 @@ CSRC- += clock_gettime.c
 endif
 # clock_getcpuclockid|clock_nanosleep|mq_timedreceive|mq_timedsend|posix_fadvise|posix_fallocate|posix_madvise|posix_memalign|posix_mem_offset|posix_spawnattr_destroy|posix_spawnattr_init|posix_spawnattr_getflags|posix_spawnattr_setflags|posix_spawnattr_getpgroup|posix_spawnattr_setpgroup|posix_spawnattr_getschedparam|posix_spawnattr_setschedparam|posix_spawnattr_getschedpolicy|posix_spawnattr_setschedpolicy|posix_spawnattr_getsigdefault|posix_spawnattr_setsigdefault|posix_spawnattr_getsigmask|posix_spawnattr_setsigmask|posix_spawnattr_init|posix_spawnattr_setflags|posix_spawnattr_setpgroup|posix_spawnattr_setschedparam|posix_spawnattr_setschedpolicy|posix_spawnattr_setsigdefault|posix_spawnattr_setsigmask|posix_spawn_file_actions_addclose|posix_spawn_file_actions_addopen|posix_spawn_file_actions_adddup2|posix_spawn_file_actions_addopen|posix_spawn_file_actions_destroy|posix_spawn_file_actions_init|posix_spawn_file_actions_init|posix_spawn|posix_spawnp|posix_spawnp|posix_typed_mem_get_info|pthread_mutex_timedlock|sem_timedwait
 CSRC-$(UCLIBC_HAS_ADVANCED_REALTIME) += posix_fadvise64.c posix_fadvise.c posix_madvise.c \
-	posix_fallocate.c posix_fallocate64.c
+	posix_fallocate.c posix_fallocate64.c posix_typed_mem.c
 CSRC-$(UCLIBC_SUSV4_LEGACY) += utime.c
 CSRC- += epoll.c # multi-source
 CSRC-$(UCLIBC_HAS_EPOLL) += epoll_create.c epoll_ctl.c epoll_wait.c epoll_pwait.c
@@ -135,6 +139,23 @@ endif
 
 CFLAGS-OMIT-ssp.c := $(CFLAG_-fstack-protector) $(CFLAG_-fstack-protector-all) $(CFLAG_-fstack-protector-strong)
 CFLAGS-OMIT-ssp-local.c := $(CFLAG_-fstack-protector) $(CFLAG_-fstack-protector-all) $(CFLAG_-fstack-protector-strong)
+# __libc_setup_tls gets its block through sbrk before there is a thread
+# pointer, so a canary read from the TCB faults.  The arch copies of
+# brk.c are covered too: CFLAGS-<file> goes by base name.  On FDPIC and
+# on noMMU static PIE the block comes from mmap instead, for want of a
+# brk area; cris, frv, or1k and sh reach brk through __init_brk.
+CFLAGS-sbrk.c := $(SSP_DISABLE_FLAGS)
+CFLAGS-brk.c := $(SSP_DISABLE_FLAGS)
+CFLAGS-__init_brk.c := $(SSP_DISABLE_FLAGS)
+CFLAGS-mmap.c := $(SSP_DISABLE_FLAGS)
+CFLAGS-mmap64.c := $(SSP_DISABLE_FLAGS)
+# A static program that links dlopen asks for its own identity before
+# the thread pointer too, to see whether to trust LD_STATIC_TLS_EXTRA;
+# see static_tls_surplus in ldso/libdl/libdl.c.
+CFLAGS-getuid.c := $(SSP_DISABLE_FLAGS)
+CFLAGS-geteuid.c := $(SSP_DISABLE_FLAGS)
+CFLAGS-getgid.c := $(SSP_DISABLE_FLAGS)
+CFLAGS-getegid.c := $(SSP_DISABLE_FLAGS)
 CFLAGS-ssp.c := $(SSP_DISABLE_FLAGS)
 CFLAGS-ssp-local.c := $(SSP_DISABLE_FLAGS)
 

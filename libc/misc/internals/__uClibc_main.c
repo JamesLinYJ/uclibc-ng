@@ -25,8 +25,11 @@
 #include <errno.h>
 #include <netdb.h>
 #include <stdio.h>
-#ifndef __ARCH_HAS_NO_LDSO__
 #include <fcntl.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#if !defined __NR_getpid && defined __NR_getxpid
+# define __NR_getpid __NR_getxpid	/* alpha */
 #endif
 #ifdef __UCLIBC_HAS_THREADS_NATIVE__
 #include <not-cancel.h>
@@ -48,7 +51,10 @@
 int _pe_secure = 0;
 libc_hidden_data_def(_pe_secure)
 
-#if !defined(SHARED) && defined(__FDPIC__)
+/* fdpic_init_array_jump() is for FDPIC ABIs whose init/fini arrays hold
+   entry points (ARM).  Blackfin FDPIC stores function descriptor
+   addresses there, so those entries are called directly.  */
+#if !defined(SHARED) && defined(__FDPIC__) && !defined(__BFIN_FDPIC__)
 struct funcdesc_value
 {
 	void *entry_point;
@@ -216,41 +222,68 @@ weak_alias(__environ, environ)
 # define O_NOFOLLOW	0
 #endif
 
-#ifndef __ARCH_HAS_NO_LDSO__
+/* Raw system calls: this runs before main, in the only thread, and the
+   wrappers are cancellation points that bring their machinery along.  */
+#ifdef __NR_fcntl64
+# define CHECK_FCNTL(fd, cmd) INTERNAL_SYSCALL (fcntl64, err, 2, fd, cmd)
+#else
+# define CHECK_FCNTL(fd, cmd) INTERNAL_SYSCALL (fcntl, err, 2, fd, cmd)
+#endif
+#ifdef __NR_open
+# define CHECK_OPEN(path, mode) INTERNAL_SYSCALL (open, err, 2, path, mode)
+#else
+# define CHECK_OPEN(path, mode) \
+	INTERNAL_SYSCALL (openat, err, 3, AT_FDCWD, path, mode)
+#endif
+
 static void __check_one_fd(int fd, int mode)
 {
+    INTERNAL_SYSCALL_DECL (err);
+    /* Not inside INTERNAL_SYSCALL_ERROR_P: mips, alpha and ia64 ignore its
+       first argument there, so the call would never be made.  */
+    int ret = CHECK_FCNTL (fd, F_GETFD);
+
     /* Check if the specified fd is already open */
-    if (fcntl(fd, F_GETFD) == -1)
+    if (INTERNAL_SYSCALL_ERROR_P (ret, err))
     {
 	/* The descriptor is probably not open, so try to use /dev/null */
-	int nullfd = open(_PATH_DEVNULL, mode);
+	int nullfd = CHECK_OPEN (_PATH_DEVNULL, mode);
 	/* /dev/null is major=1 minor=3.  Make absolutely certain
 	 * that is in fact the device that we have opened and not
 	 * some other wierd file... [removed in uclibc] */
-	if (nullfd!=fd)
+	/* Ask whether the open failed before comparing: where the system
+	   call returns the error number itself, a missing /dev/null gives
+	   ENOENT, and 2 == STDERR_FILENO would pass for the descriptor.  */
+	if (INTERNAL_SYSCALL_ERROR_P (nullfd, err) || nullfd!=fd)
 	{
-		abort();
+		/* Not abort(): it needs sigaction and sigprocmask to get past
+		   an inherited mask or SIG_IGN.  SIGKILL gets past both.  The
+		   pid goes in a variable of its own: a system call in the
+		   argument of another overwrites the number register.  */
+		int pid = INTERNAL_SYSCALL (getpid, err, 0);
+		INTERNAL_SYSCALL (kill, err, 2, pid, SIGKILL);
+#ifdef __NR_exit_group
+		INTERNAL_SYSCALL (exit_group, err, 1, 127);
+#else
+		INTERNAL_SYSCALL (exit, err, 1, 127);
+#endif
 	}
     }
 }
 
 #ifndef SHARED
-static int __check_suid(void)
+/* Whether the program runs setuid or setgid.  The aux vector says so; on
+   binfmt_flat, which passes none, the kernel is asked.  */
+static int __is_setugid(void)
 {
-    uid_t uid, euid;
-    gid_t gid, egid;
-
-    uid  = getuid();
-    euid = geteuid();
-    if (uid != euid)
-	return 1;
-    gid  = getgid();
-    egid = getegid();
-    if (gid != egid)
-	return 1;
-    return 0; /* we are not suid */
-}
+#if defined __UCLIBC_FORMAT_FLAT__ || defined __UCLIBC_FORMAT_FLAT_SEP_DATA__ \
+    || defined __UCLIBC_FORMAT_SHARED_FLAT__
+    return getuid() != geteuid() || getgid() != getegid();
+#else
+    return _dl_auxvt[AT_UID].a_un.a_val != _dl_auxvt[AT_EUID].a_un.a_val ||
+	_dl_auxvt[AT_GID].a_un.a_val != _dl_auxvt[AT_EGID].a_un.a_val;
 #endif
+}
 #endif
 
 /* __uClibc_init completely initialize uClibc so it is ready to use.
@@ -341,7 +374,7 @@ void __uClibc_fini(void)
 # elif !defined (__UCLIBC_FORMAT_SHARED_FLAT__)
     size_t i = __fini_array_end - __fini_array_start;
     while (i-- > 0)
-#if !defined(SHARED) && defined(__FDPIC__)
+#if !defined(SHARED) && defined(__FDPIC__) && !defined(__BFIN_FDPIC__)
 	fdpic_init_array_jump(__fini_array_start[i]);
 #else
 	(*__fini_array_start [i]) ();
@@ -416,15 +449,10 @@ void __uClibc_main(int (*main)(int, char **, char **), int argc,
      * __uClibc_init() regardless, to be sure the right thing happens. */
     __uClibc_init();
 
-#ifndef __ARCH_HAS_NO_LDSO__
-
 #ifndef SHARED
     /* Prevent starting SUID binaries where the stdin. stdout, and
      * stderr file descriptors are not already opened. */
-    if ((_dl_auxvt[AT_UID].a_un.a_val == (size_t)-1 && __check_suid()) ||
-	    (_dl_auxvt[AT_UID].a_un.a_val != (size_t)-1 &&
-	    (_dl_auxvt[AT_UID].a_un.a_val != _dl_auxvt[AT_EUID].a_un.a_val ||
-	     _dl_auxvt[AT_GID].a_un.a_val != _dl_auxvt[AT_EGID].a_un.a_val)))
+    if (__is_setugid())
 #else
     if (_dl_secure)
 #endif
@@ -436,17 +464,19 @@ void __uClibc_main(int (*main)(int, char **, char **), int argc,
     }
     else
 	_pe_secure = 0 ;
-#endif
 
     __uclibc_progname = *argv;
 #if defined __UCLIBC_HAS___PROGNAME__ || (defined __USE_GNU && defined __UCLIBC_HAS_PROGRAM_INVOCATION_NAME__)
     if (*argv != NULL) {
+	const char *p;
+
 	__progname_full = *argv;
-	__progname = strrchr(*argv, '/');
-	if (__progname != NULL)
-	    ++__progname;
-	else
-	    __progname = *argv;
+	/* The part after the last '/'.  A loop rather than strrchr, which
+	   brings strchr along.  */
+	__progname = *argv;
+	for (p = *argv; *p; p++)
+	    if (*p == '/')
+		__progname = p + 1;
     }
 #endif
 
@@ -464,7 +494,7 @@ void __uClibc_main(int (*main)(int, char **, char **), int argc,
 	const size_t size = __preinit_array_end - __preinit_array_start;
 	size_t i;
 	for (i = 0; i < size; i++)
-#if !defined(SHARED) && defined(__FDPIC__)
+#if !defined(SHARED) && defined(__FDPIC__) && !defined(__BFIN_FDPIC__)
 	    fdpic_init_array_jump(__preinit_array_start[i]);
 #else
 	    (*__preinit_array_start [i]) ();
@@ -484,7 +514,7 @@ void __uClibc_main(int (*main)(int, char **, char **), int argc,
 	const size_t size = __init_array_end - __init_array_start;
 	size_t i;
 	for (i = 0; i < size; i++)
-#if !defined(SHARED) && defined(__FDPIC__)
+#if !defined(SHARED) && defined(__FDPIC__) && !defined(__BFIN_FDPIC__)
 	    fdpic_init_array_jump(__init_array_start[i]);
 #else
 	    (*__init_array_start [i]) ();

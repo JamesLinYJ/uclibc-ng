@@ -192,12 +192,9 @@ _dl_do_reloc (struct elf_resolve *tpnt, struct r_scope_elem *scope,
 		 * here, so all bases should be covered.
 		 */
 		if (!symbol_addr
-		    && (ELF32_ST_TYPE(symtab[symtab_index].st_info) != STT_TLS)
-		    && (ELF32_ST_BIND(symtab[symtab_index].st_info) != STB_WEAK)) {
-			_dl_dprintf (2, "%s: can't resolve symbol '%s'\n",
-				     _dl_progname, symname);
-			_dl_exit (1);
-		}
+		    && (ELF32_ST_TYPE(symtab[symtab_index].st_info) != STT_TLS || !sym_ref.tpnt)
+		    && (ELF32_ST_BIND(symtab[symtab_index].st_info) != STB_WEAK))
+			return 1;
 		if (_dl_trace_prelink) {
 			_dl_debug_lookup(symname, tpnt, &symtab[symtab_index],
 				&sym_ref, elf_machine_type_class(reloc_type));
@@ -305,6 +302,13 @@ _dl_do_lazy_reloc (struct elf_resolve *tpnt, struct r_scope_elem *scope,
 			case R_NDS32_JMP_SLOT:
 				*reloc_addr += (unsigned long) tpnt->loadaddr;
 				break;
+#if defined USE_TLS && USE_TLS
+			case R_NDS32_TLS_DESC:
+				/* No lazy TLS descriptor resolver: bind it now. */
+				return _dl_do_reloc(tpnt,
+						    &_dl_loaded_modules->symbol_scope,
+						    rpnt, symtab, strtab);
+#endif
 			default:
 				return -1; /*call _dl_exit(1) */
 		}
@@ -318,12 +322,12 @@ _dl_do_lazy_reloc (struct elf_resolve *tpnt, struct r_scope_elem *scope,
 
 }
 
-void
+int
 _dl_parse_lazy_relocation_information(struct dyn_elf *rpnt,
 				      unsigned long rel_addr,
 				      unsigned long rel_size)
 {
-	_dl_parse(rpnt->dyn, NULL, rel_addr, rel_size, _dl_do_lazy_reloc);
+	return _dl_parse(rpnt->dyn, NULL, rel_addr, rel_size, _dl_do_lazy_reloc);
 }
 
 int

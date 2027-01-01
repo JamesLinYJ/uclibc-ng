@@ -30,12 +30,14 @@
 #include "internal/time64_helpers.h"
 #endif
 
+#if defined(__NR_clock_gettime64) || defined(__NR_clock_gettime)
+
 #if defined(__UCLIBC_USE_TIME64__) && defined(__NR_clock_gettime64)
 #define SYSCALL_GETTIME           \
   {                               \
   struct __ts64_struct __ts64;    \
   retval = INLINE_SYSCALL (clock_gettime64, 2, clock_id, &__ts64); \
-  if (tp) {                       \
+  if (retval == 0 && tp) {        \
     tp->tv_sec = __ts64.tv_sec;   \
     tp->tv_nsec = __ts64.tv_nsec; \
   }                               \
@@ -60,6 +62,8 @@
 
 #define SYSDEP_GETTIME_CPU SYSCALL_GETTIME
 #define SYSDEP_GETTIME_CPUTIME	/* Default catches them too.  */
+
+#endif /* defined(__NR_clock_gettime64) || defined(__NR_clock_gettime) */
 
 static inline int
 realtime_gettime (struct timespec *tp)

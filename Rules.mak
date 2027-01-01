@@ -128,7 +128,7 @@ export RUNTIME_PREFIX DEVEL_PREFIX KERNEL_HEADERS MULTILIB_DIR
 # Now config hard core
 MAJOR_VERSION := 1
 MINOR_VERSION := 0
-SUBLEVEL      := 59
+SUBLEVEL      := 61
 EXTRAVERSION  :=
 VERSION       := $(MAJOR_VERSION).$(MINOR_VERSION).$(SUBLEVEL)
 ABI_VERSION   := $(MAJOR_VERSION)
@@ -322,7 +322,7 @@ CPU_LDFLAGS-$(ARCH_LITTLE_ENDIAN) += -Wl,-EL
 CPU_LDFLAGS-$(ARCH_BIG_ENDIAN)    += -Wl,-EB
 
 PICFLAG-y := -fPIC
-PICFLAG-$(UCLIBC_FORMAT_FDPIC_ELF) := -mfdpic
+PICFLAG-$(UCLIBC_FORMAT_FDPIC_ELF) := -mfdpic -fPIC
 PICFLAG-$(UCLIBC_FORMAT_DSBT_ELF)  := -mdsbt -fpic
 PICFLAG := $(PICFLAG-y)
 PIEFLAG_NAME:=-fPIE
@@ -422,10 +422,17 @@ ifeq ($(TARGET_ARCH),nds32)
 endif
 
 ifeq ($(TARGET_ARCH),sh)
+ifeq ($(UCLIBC_FORMAT_FDPIC_ELF),y)
+	CPU_CFLAGS-y:=-mfdpic -fPIC
+	PICFLAG:=-fPIC
+	PIEFLAG_NAME:=-fpie
+else
 $(eval $(call check-gcc-var,-mprefergot))
 	OPTIMIZATION += $(CFLAG_-mprefergot)
+endif
 	CPU_CFLAGS-$(ARCH_LITTLE_ENDIAN)+=-ml
 	CPU_CFLAGS-$(ARCH_BIG_ENDIAN)+=-mb
+	CPU_CFLAGS-$(CONFIG_J2)+=-mj2
 	CPU_CFLAGS-$(CONFIG_SH2)+=-m2
 	CPU_CFLAGS-$(CONFIG_SH3)+=-m3
 ifeq ($(UCLIBC_HAS_FPU),y)
@@ -448,6 +455,9 @@ ifeq ($(TARGET_ARCH),cris)
 	CPU_LDFLAGS-$(CONFIG_CRIS)+=-Wl,-mcrislinux
 	CPU_LDFLAGS-$(CONFIG_CRISV32)+=-Wl,-mcrislinux
 	CPU_CFLAGS-$(CONFIG_CRIS)+=-mlinux
+	# gcc calls __cris_atcmpxchgr32 for compare-and-swap on Linux unless
+	# told the data is aligned, and nobody provides that function.
+	CPU_CFLAGS-y+=-mno-unaligned-atomic-may-use-library
 	PICFLAG:=-fpic
 	PIEFLAG_NAME:=-fpie
 endif
@@ -514,12 +524,18 @@ ifeq ($(strip $(TARGET_ARCH)),avr32)
        CPU_LDFLAGS-$(CONFIG_LINKRELAX) += --relax
 endif
 
+ifeq ($(TARGET_ARCH),v850)
+      SYMBOL_PREFIX=_
+endif
+
 ifeq ($(TARGET_ARCH),c6x)
 	PIEFLAG:=
 	CPU_CFLAGS-$(CONFIG_TMS320C64X) += -march=c64x
 	CPU_CFLAGS-$(CONFIG_TMS320C64XPLUS) += -march=c64x+
 	CPU_CFLAGS-$(ARCH_LITTLE_ENDIAN)+=-mlittle-endian
 	CPU_CFLAGS-$(ARCH_BIG_ENDIAN)+=-mbig-endian
+	# gcc enables this for c6x by default; 1/0 would give NaN, not inf
+	CPU_CFLAGS-y += -fno-reciprocal-math
 	CPU_LDFLAGS-y += $(CPU_CFLAGS)
 endif
 
@@ -531,6 +547,19 @@ ifeq ($(UCLIBC_FORMAT_FDPIC_ELF),y)
 	# descriptors instead of runtime TPOFF relocations in literal pools.
 	PICFLAG += -fPIC
 endif
+endif
+
+ifeq ($(TARGET_ARCH),ubicom32)
+	CPU_CFLAGS-$(CONFIG_UBICOM32_V3) += -march=ubicom32v3
+	CPU_CFLAGS-$(CONFIG_UBICOM32_V4) += -march=ubicom32v4
+	CPU_CFLAGS-$(CONFIG_UBICOM32_V5) += -march=ubicom32v5
+ifeq ($(UCLIBC_FORMAT_FDPIC_ELF),y)
+	CPU_CFLAGS-y += -mfdpic
+	CPU_LDFLAGS-y += -Wl,-melf32ubicom32fdpic
+else
+	CPU_CFLAGS-y += -mno-fdpic
+endif
+	CPU_LDFLAGS-y += $(CPU_CFLAGS)
 endif
 
 $(eval $(call check-gcc-var,$(PIEFLAG_NAME)))
@@ -602,12 +631,21 @@ CPU_CFLAGS=$(call qstrip,$(CPU_CFLAGS-y))
 $(eval $(call check-gcc-var,-fno-stack-protector))
 SSP_DISABLE_FLAGS ?= $(CFLAG_-fno-stack-protector)
 ifeq ($(UCLIBC_BUILD_SSP),y)
+# One strength for all of uClibc, see UCLIBC_BUILD_SSP_*.
+ifeq ($(UCLIBC_BUILD_SSP_ALL),y)
+$(eval $(call check-gcc-var,-fstack-protector-all))
+SSP_CFLAGS := $(CFLAG_-fstack-protector-all)
+else
 $(eval $(call check-gcc-var,-fno-stack-protector-all))
 $(eval $(call check-gcc-var,-fstack-protector))
-$(eval $(call check-gcc-var,-fstack-protector-all))
-SSP_CFLAGS := $(CFLAG_-fno-stack-protector-all)
-SSP_CFLAGS += $(CFLAG_-fstack-protector)
-SSP_ALL_CFLAGS ?= $(CFLAG_-fstack-protector-all)
+SSP_CFLAGS := $(CFLAG_-fno-stack-protector-all) $(CFLAG_-fstack-protector)
+ifeq ($(UCLIBC_BUILD_SSP_STRONG),y)
+$(eval $(call check-gcc-var,-fstack-protector-strong))
+ifneq ($(CFLAG_-fstack-protector-strong),)
+SSP_CFLAGS := $(CFLAG_-fno-stack-protector-all) $(CFLAG_-fstack-protector-strong)
+endif
+endif
+endif
 else
 SSP_CFLAGS := $(SSP_DISABLE_FLAGS)
 endif
@@ -641,6 +679,12 @@ ifeq ($(UCLIBC_BUILD_NOW),y)
 LDFLAGS_NOSTRIP+=-Wl,-z,now
 endif
 
+# llvm lld does not emit traditional SysV DT_HASH table for symbol lookup
+LD_IS_LLD:=$(shell $(CC) $(CFLAGS) -fuse-ld=lld -Wl,--version 2>&1 | grep -q '^LLD' && echo y)
+ifeq ($(LD_IS_LLD),y)
+LDFLAGS_NOSTRIP+=-Wl,--hash-style=both
+endif
+
 ifeq ($(LDSO_GNU_HASH_SUPPORT),y)
 # Be sure that binutils support it
 $(eval $(call check-ld-var,--hash-style=gnu))
@@ -661,6 +705,10 @@ CFLAGS += $(OPTIMIZATION-$(GCC_MAJOR_VER))
 CFLAGS += $(OPTIMIZATION-$(GCC_MAJOR_VER).$(GCC_MINOR_VER))
 $(eval $(call check-ld-var,-O2))
 LDFLAGS_NOSTRIP += $(CFLAG_-Wl-O2)
+endif
+
+ifneq ($(strip $(UCLIBC_EXTRA_LDFLAGS)),"")
+LDFLAGS_NOSTRIP += $(call qstrip,$(UCLIBC_EXTRA_LDFLAGS))
 endif
 
 LDFLAGS:=$(LDFLAGS_NOSTRIP) -Wl,-z,defs
@@ -775,6 +823,11 @@ ASFLAGS += $(ASFLAG_--noexecstack)
 LIBGCC_CFLAGS ?= $(CFLAGS) $(CPU_CFLAGS-y)
 $(eval $(call cache-output-var,LIBGCC_A,$(CC) $(LIBGCC_CFLAGS) -print-libgcc-file-name))
 $(eval $(call cache-output-var,LIBGCC_EH,$(CC) $(LIBGCC_CFLAGS) -print-file-name=libgcc_eh.a))
+
+ifeq ($(shell $(CC) --version 2>/dev/null | grep -c 'clang'),1)
+LIBGCC_A := $(shell $(CC) $(LIBGCC_CFLAGS) -print-file-name=libclang_rt.builtins.a)
+endif
+
 # with -O0 we (e.g. lockf) might end up with references to
 # _Unwind_Resume, so pull in gcc_eh in this case..
 # with a --disable-shared toolchain, libgcc_eh.a and libgcc.a are combined

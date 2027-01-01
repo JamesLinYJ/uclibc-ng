@@ -7,7 +7,7 @@
 
 subdirs += librt
 
-CFLAGS-librt := -DNOT_IN_libc -DIS_IN_librt $(SSP_ALL_CFLAGS)
+CFLAGS-librt := -DNOT_IN_libc -DIS_IN_librt
 
 librt_DIR := $(top_srcdir)librt
 librt_OUT := $(top_builddir)librt
@@ -21,12 +21,15 @@ endif
 
 librt_filter_SRC += $(if $(UCLIBC_HAS_ADVANCED_REALTIME),, \
 	spawn.c \
+	spawn_faction_addchdir.c \
 	spawn_faction_addclose.c \
 	spawn_faction_adddup2.c \
 	spawn_faction_addopen.c \
 	spawn_faction_init.c)
 
 librt_filter_SRC += $(if $(UCLIBC_HAS_STUBS),,rt_stubs.c)
+# POSIX AIO runs every request in a thread of its own
+librt_filter_SRC += $(if $(UCLIBC_HAS_THREADS_NATIVE),,aio.c aio_suspend.c lio_listio.c)
 librt_filter_SRC += $(if $(HAS_NO_THREADS),dso_handle.c)
 
 librt_SRC := $(filter-out $(librt_filter_SRC),$(librt_SRC))

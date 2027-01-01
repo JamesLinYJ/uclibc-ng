@@ -26,6 +26,10 @@
 # define _STDIO_H	1
 # include <features.h>
 
+#ifdef __USE_ISOC23
+# define __STDC_VERSION_STDIO_H__	202311L
+#endif
+
 __BEGIN_DECLS
 
 # define __need_size_t
@@ -73,6 +77,35 @@ typedef struct __STDIO_FILE_STRUCT __FILE;
 /* This define avoids name pollution if we're using GNU stdarg.h */
 # define __need___va_list
 #include <stdarg.h>
+
+#if defined __USE_XOPEN || defined __USE_XOPEN2K8
+# ifdef __GNUC__
+#  ifndef _VA_LIST_DEFINED
+typedef __gnuc_va_list va_list;
+#   define _VA_LIST_DEFINED
+#  endif
+# else
+#  include <stdarg.h>
+# endif
+#endif
+
+#if defined __USE_UNIX98 || defined __USE_XOPEN2K
+# ifndef __off_t_defined
+#  ifndef __USE_FILE_OFFSET64
+typedef __off_t off_t;
+#  else
+typedef __off64_t off_t;
+#  endif
+#  define __off_t_defined
+# endif
+#endif
+
+#ifdef __USE_XOPEN2K8
+# ifndef __ssize_t_defined
+typedef __ssize_t ssize_t;
+#  define __ssize_t_defined
+# endif
+#endif
 
 /* The type of the second argument to `fgetpos' and `fsetpos'.  */
 __BEGIN_NAMESPACE_STD
@@ -155,6 +188,22 @@ __END_NAMESPACE_STD
 extern int renameat (int __oldfd, const char *__old, int __newfd,
 		     const char *__new) __THROW;
 libc_hidden_proto(renameat)
+#endif
+
+#ifdef __USE_GNU
+/* Flags for renameat2.  */
+# define RENAME_NOREPLACE (1 << 0)
+# define AT_RENAME_NOREPLACE 0x0001
+# define RENAME_EXCHANGE (1 << 1)
+# define AT_RENAME_EXCHANGE 0x0002
+# define RENAME_WHITEOUT (1 << 2)
+# define AT_RENAME_WHITEOUT 0x0004
+
+/* Rename file OLD relative to OLDFD to NEW relative to NEWFD, with
+   additional flags.  */
+extern int renameat2 (int __oldfd, const char *__old, int __newfd,
+		      const char *__new, unsigned int __flags) __THROW;
+libc_hidden_proto(renameat2)
 #endif
 
 __BEGIN_NAMESPACE_STD
@@ -385,7 +434,7 @@ libc_hidden_proto(vsnprintf)
 __END_NAMESPACE_C99
 #endif
 
-#ifdef __USE_GNU
+#if defined __USE_GNU || defined __USE_XOPEN2K24
 /* Write formatted output to a string dynamically allocated with `malloc'.
    Store the address of the string in *PTR.  */
 extern int vasprintf (char **__restrict __ptr, const char *__restrict __f,

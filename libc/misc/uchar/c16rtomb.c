@@ -29,8 +29,8 @@
 
 size_t c16rtomb(char *restrict s, char16_t c16, mbstate_t *restrict ps)
 {
-	static unsigned internal_state;
-	if (!ps) ps = (void *)&internal_state;
+	static mbstate_t internal_state;
+	if (!ps) ps = &internal_state;
 	unsigned *x = (unsigned *)ps;
 	wchar_t wc;
 
@@ -40,7 +40,7 @@ size_t c16rtomb(char *restrict s, char16_t c16, mbstate_t *restrict ps)
 	}
 
 	if (!*x && c16 - 0xd800u < 0x400) {
-		*x = c16 - 0xd7c0 << 10;
+		*x = (c16 - 0xd7c0) << 10;
 		return 0;
 	}
 

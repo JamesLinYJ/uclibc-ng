@@ -118,6 +118,7 @@ make_stub(flistxattr)
 
 #if !defined __ARCH_USE_MMU__ || (!defined __NR_fork && !defined __NR_clone)
 make_stub(fork)
+make_stub(_Fork)
 #endif
 
 #ifndef __NR_fremovexattr
@@ -131,6 +132,10 @@ make_stub(fsetxattr)
 #if !defined __NR_fstatfs && !defined __NR_fstatfs64 \
 	&& defined __UCLIBC_LINUX_SPECIFIC__
 make_stub(fstatfs)
+#endif
+
+#if !defined __NR_utimensat && !defined __NR_utimensat_time64
+make_stub(futimes)
 #endif
 
 #ifndef __NR_get_kernel_syms

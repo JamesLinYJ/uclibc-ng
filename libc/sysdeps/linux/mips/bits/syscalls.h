@@ -21,7 +21,7 @@
    call.  */
 #define INLINE_SYSCALL(name, nr, args...)                               \
   ({ INTERNAL_SYSCALL_DECL(err);					\
-     long result_var = INTERNAL_SYSCALL(name, err, nr, args);		\
+     ARG_TYPE result_var = INTERNAL_SYSCALL(name, err, nr, args);	\
      if ( INTERNAL_SYSCALL_ERROR_P (result_var, err) )			\
        {								\
 	 __set_errno (INTERNAL_SYSCALL_ERRNO (result_var, err));	\
@@ -32,7 +32,7 @@
 #define INLINE_SYSCALL_NOERR_NCS(name, nr, args...)			\
 ({									\
 	INTERNAL_SYSCALL_DECL(err);					\
-	long res = INTERNAL_SYSCALL_NCS(name, err, nr, args);		\
+	ARG_TYPE res = INTERNAL_SYSCALL_NCS(name, err, nr, args);	\
 	if (unlikely(INTERNAL_SYSCALL_ERROR_P(res, err))) {		\
 	    res = -res;							\
 	}								\
@@ -60,7 +60,7 @@
 
 #define internal_syscall0(ncs_init, cs_init, input, err, dummy...)	\
 ({									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	{								\
 	register ARG_TYPE __v0 __asm__("$2") ncs_init;			\
@@ -81,11 +81,11 @@
 
 #define internal_syscall1(ncs_init, cs_init, input, err, arg1)		\
 ({									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	{								\
 	register ARG_TYPE __v0 __asm__("$2") ncs_init;			\
-	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) arg1;		\
+	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) (arg1);		\
 	register ARG_TYPE __a3 __asm__("$7");				\
 	__asm__ __volatile__ (						\
 	".set\tnoreorder\n\t"						\
@@ -103,12 +103,12 @@
 
 #define internal_syscall2(ncs_init, cs_init, input, err, arg1, arg2)	\
 ({									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	{								\
 	register ARG_TYPE __v0 __asm__("$2") ncs_init;			\
-	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) arg1;		\
-	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) arg2;		\
+	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) (arg1);		\
+	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) (arg2);		\
 	register ARG_TYPE __a3 __asm__("$7");				\
 	__asm__ __volatile__ (						\
 	".set\tnoreorder\n\t"						\
@@ -126,13 +126,13 @@
 
 #define internal_syscall3(ncs_init, cs_init, input, err, arg1, arg2, arg3)\
 ({									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	{								\
 	register ARG_TYPE __v0 __asm__("$2") ncs_init;			\
-	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) arg1;		\
-	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) arg2;		\
-	register ARG_TYPE __a2 __asm__("$6") = (ARG_TYPE) arg3;		\
+	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) (arg1);		\
+	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) (arg2);		\
+	register ARG_TYPE __a2 __asm__("$6") = (ARG_TYPE) (arg3);		\
 	register ARG_TYPE __a3 __asm__("$7");				\
 	__asm__ __volatile__ (						\
 	".set\tnoreorder\n\t"						\
@@ -150,14 +150,14 @@
 
 #define internal_syscall4(ncs_init, cs_init, input, err, arg1, arg2, arg3, arg4)\
 ({									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	{								\
 	register ARG_TYPE __v0 __asm__("$2") ncs_init;			\
-	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) arg1;		\
-	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) arg2;		\
-	register ARG_TYPE __a2 __asm__("$6") = (ARG_TYPE) arg3;		\
-	register ARG_TYPE __a3 __asm__("$7") = (ARG_TYPE) arg4;		\
+	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) (arg1);		\
+	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) (arg2);		\
+	register ARG_TYPE __a2 __asm__("$6") = (ARG_TYPE) (arg3);		\
+	register ARG_TYPE __a3 __asm__("$7") = (ARG_TYPE) (arg4);		\
 	__asm__ __volatile__ (						\
 	".set\tnoreorder\n\t"						\
 	cs_init								\
@@ -182,15 +182,15 @@
 
 #define internal_syscall5(ncs_init, cs_init, input, err, arg1, arg2, arg3, arg4, arg5)\
 ({									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	int* array = FORCE_FRAME_POINTER;				\
 	{								\
 	register long __v0 __asm__("$2") ncs_init;			\
-	register long __a0 __asm__("$4") = (long) arg1;			\
-	register long __a1 __asm__("$5") = (long) arg2;			\
-	register long __a2 __asm__("$6") = (long) arg3;			\
-	register long __a3 __asm__("$7") = (long) arg4;			\
+	register long __a0 __asm__("$4") = (long) (arg1);			\
+	register long __a1 __asm__("$5") = (long) (arg2);			\
+	register long __a2 __asm__("$6") = (long) (arg3);			\
+	register long __a3 __asm__("$7") = (long) (arg4);			\
 	__asm__ __volatile__ (						\
 	".set\tnoreorder\n\t"						\
 	"subu\t$29, 32\n\t"                                             \
@@ -202,7 +202,7 @@
 	".set\treorder"						        \
 	: "=r" (__v0), "+r" (__a3)					\
 	: input, "r" (__a0), "r" (__a1), "r" (__a2),			\
-	  "r" ((long)arg5), "r" (array)					\
+	  "r" ((long) (arg5)), "r" (array)					\
 	: __SYSCALL_CLOBBERS);						\
 	err = __a3;							\
 	_sys_result = __v0;						\
@@ -212,15 +212,15 @@
 
 #define internal_syscall6(ncs_init, cs_init, input, err, arg1, arg2, arg3, arg4, arg5, arg6)\
 ({									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	int* array = FORCE_FRAME_POINTER;				\
 	{								\
 	register long __v0 __asm__("$2") ncs_init;			\
-	register long __a0 __asm__("$4") = (long) arg1;			\
-	register long __a1 __asm__("$5") = (long) arg2;			\
-	register long __a2 __asm__("$6") = (long) arg3;			\
-	register long __a3 __asm__("$7") = (long) arg4;			\
+	register long __a0 __asm__("$4") = (long) (arg1);			\
+	register long __a1 __asm__("$5") = (long) (arg2);			\
+	register long __a2 __asm__("$6") = (long) (arg3);			\
+	register long __a3 __asm__("$7") = (long) (arg4);			\
 	__asm__ __volatile__ (						\
 	".set\tnoreorder\n\t"                                           \
 	"subu\t$29, 32\n\t"                                             \
@@ -233,7 +233,7 @@
 	".set\treorder"						        \
 	: "=r" (__v0), "+r" (__a3)					\
 	: input, "r" (__a0), "r" (__a1), "r" (__a2),			\
-	  "r" ((long)arg5), "r" ((long)arg6), "r" (array)		\
+	  "r" ((long) (arg5)), "r" ((long) (arg6)), "r" (array)		\
 	: __SYSCALL_CLOBBERS);						\
 	err = __a3;							\
 	_sys_result = __v0;						\
@@ -243,15 +243,15 @@
 
 #define internal_syscall7(ncs_init, cs_init, input, err, arg1, arg2, arg3, arg4, arg5, arg6, arg7)\
 ({									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	int* array = FORCE_FRAME_POINTER;				\
 	{								\
 	register long __v0 __asm__("$2") ncs_init;			\
-	register long __a0 __asm__("$4") = (long) arg1;			\
-	register long __a1 __asm__("$5") = (long) arg2;			\
-	register long __a2 __asm__("$6") = (long) arg3;			\
-	register long __a3 __asm__("$7") = (long) arg4;			\
+	register long __a0 __asm__("$4") = (long) (arg1);			\
+	register long __a1 __asm__("$5") = (long) (arg2);			\
+	register long __a2 __asm__("$6") = (long) (arg3);			\
+	register long __a3 __asm__("$7") = (long) (arg4);			\
 	__asm__ __volatile__ (						\
 	".set\tnoreorder\n\t"						\
 	"subu\t$29, 32\n\t"                                             \
@@ -265,7 +265,7 @@
 	".set\treorder"							\
 	: "=r" (__v0), "+r" (__a3)					\
 	: input, "r" (__a0), "r" (__a1), "r" (__a2),			\
-	  "r" ((long)arg5), "r" ((long)arg6), "r" ((long)arg7),		\
+	  "r" ((long) (arg5)), "r" ((long) (arg6)), "r" ((long) (arg7)),		\
 	  "r" (array)							\
 	: __SYSCALL_CLOBBERS);						\
 	err = __a3;							\
@@ -286,15 +286,15 @@
 
 #define internal_syscall5(ncs_init, cs_init, input, err, arg1, arg2, arg3, arg4, arg5) \
 ({ 									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	{								\
 	register ARG_TYPE __v0 __asm__("$2") ncs_init;			\
-	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) arg1; 	\
-	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) arg2; 	\
-	register ARG_TYPE __a2 __asm__("$6") = (ARG_TYPE) arg3; 	\
-	register ARG_TYPE __a3 __asm__("$7") = (ARG_TYPE) arg4; 	\
-	register ARG_TYPE __a4 __asm__("$8") = (ARG_TYPE) arg5; 	\
+	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) (arg1); 	\
+	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) (arg2); 	\
+	register ARG_TYPE __a2 __asm__("$6") = (ARG_TYPE) (arg3); 	\
+	register ARG_TYPE __a3 __asm__("$7") = (ARG_TYPE) (arg4); 	\
+	register ARG_TYPE __a4 __asm__("$8") = (ARG_TYPE) (arg5); 	\
 	__asm__ __volatile__ ( 						\
 	".set\tnoreorder\n\t" 						\
 	cs_init								\
@@ -311,16 +311,16 @@
 
 #define internal_syscall6(ncs_init, cs_init, input, err, arg1, arg2, arg3, arg4, arg5, arg6) \
 ({ 									\
-	long _sys_result;						\
+	ARG_TYPE _sys_result;						\
 									\
 	{								\
 	register ARG_TYPE __v0 __asm__("$2") ncs_init;			\
-	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) arg1; 	\
-	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) arg2; 	\
-	register ARG_TYPE __a2 __asm__("$6") = (ARG_TYPE) arg3; 	\
-	register ARG_TYPE __a3 __asm__("$7") = (ARG_TYPE) arg4; 	\
-	register ARG_TYPE __a4 __asm__("$8") = (ARG_TYPE) arg5; 	\
-	register ARG_TYPE __a5 __asm__("$9") = (ARG_TYPE) arg6; 	\
+	register ARG_TYPE __a0 __asm__("$4") = (ARG_TYPE) (arg1); 	\
+	register ARG_TYPE __a1 __asm__("$5") = (ARG_TYPE) (arg2); 	\
+	register ARG_TYPE __a2 __asm__("$6") = (ARG_TYPE) (arg3); 	\
+	register ARG_TYPE __a3 __asm__("$7") = (ARG_TYPE) (arg4); 	\
+	register ARG_TYPE __a4 __asm__("$8") = (ARG_TYPE) (arg5); 	\
+	register ARG_TYPE __a5 __asm__("$9") = (ARG_TYPE) (arg6); 	\
 	__asm__ __volatile__ ( 						\
 	".set\tnoreorder\n\t" 						\
 	cs_init								\

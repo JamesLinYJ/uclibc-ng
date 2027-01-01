@@ -15,6 +15,7 @@
 #include <link.h>
 #include <ldso.h>
 #include <bits/uClibc_mutex.h>
+#include "internal/fork_hooks.h"
 
 /* we want this in libc but nowhere else */
 #ifdef __USE_GNU
@@ -28,7 +29,25 @@
 __UCLIBC_MUTEX_STATIC(_dl_iterate_phdr_lock,
 		      PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP);
 
-#ifndef __ARCH_HAS_NO_SHARED__
+/* For the child of fork; data for the weak reference there.  */
+static void iterate_phdr_reset (void)
+{
+	__UCLIBC_MUTEX_INIT_VAR(_dl_iterate_phdr_lock);
+}
+void (*const _dl_iterate_phdr_reset) (void) attribute_hidden
+	= iterate_phdr_reset;
+
+/* For dlclose, which takes the modules it unloads off the list and frees
+   them under this lock, so that no callback is shown one meanwhile.  */
+void attribute_hidden
+_dl_iterate_phdr_lock_hook (int lock)
+{
+	if (lock)
+		__UCLIBC_MUTEX_LOCK_CANCEL_UNSAFE(_dl_iterate_phdr_lock);
+	else
+		__UCLIBC_MUTEX_UNLOCK_CANCEL_UNSAFE(_dl_iterate_phdr_lock);
+}
+
 /* The kernel's vDSO is not a loaded module, so the list above does not
    cover it -- but the signal trampoline the kernel returns through lives
    there, and only the vDSO's own program headers describe its unwind
@@ -73,7 +92,6 @@ iterate_vdso (int (*callback) (struct dl_phdr_info *info, size_t size, void *dat
 	return 0;
 #endif
 }
-#endif
 
 static int
 __dl_iterate_phdr (int (*callback) (struct dl_phdr_info *info, size_t size, void *data), void *data)
@@ -85,7 +103,11 @@ __dl_iterate_phdr (int (*callback) (struct dl_phdr_info *info, size_t size, void
 
 	__UCLIBC_MUTEX_CONDITIONAL_LOCK(_dl_iterate_phdr_lock, 1);
 	for (l = _dl_loaded_modules; l != NULL; l = l->next) {
+#if defined(__FRV_FDPIC__) || defined(__BFIN_FDPIC__) || defined(__SH_FDPIC__)
+		info.dlpi_addr = (struct elf32_fdpic_loadaddr) {0, 0};
+#else
 		info.dlpi_addr = l->loadaddr;
+#endif
 		info.dlpi_name = l->libname;
 		info.dlpi_phdr = l->ppnt;
 		info.dlpi_phnum = l->n_phent;
@@ -110,6 +132,8 @@ __dl_iterate_phdr (int (*callback) (struct dl_phdr_info *info, size_t size, void
 	if (ret == 0)
 		ret = iterate_vdso (callback, data, _dl_load_adds, _dl_load_subs);
 	__UCLIBC_MUTEX_CONDITIONAL_UNLOCK(_dl_iterate_phdr_lock, 1);
+#else
+	ret = iterate_vdso (callback, data, 0, 0);
 #endif
 	return ret;
 }
@@ -128,12 +152,16 @@ int
 dl_iterate_phdr (int (*callback) (struct dl_phdr_info *info,
                                   size_t size, void *data), void *data)
 {
+  int ret = 0;
+
+  /* The program's own entry needs the same serialization as the modules
+     below: it is the one every unwind in a static program looks at.  */
+  __UCLIBC_MUTEX_CONDITIONAL_LOCK(_dl_iterate_phdr_lock, 1);
   if (_dl_phnum != 0)
     {
       /* This entry describes this statically-linked program itself.  */
       struct dl_phdr_info info;
-      int ret;
-#if defined(__FRV_FDPIC__) || defined(__BFIN_FDPIC__) || defined(__FDPIC__)
+#if defined(__FRV_FDPIC__) || defined(__BFIN_FDPIC__) || defined(__SH_FDPIC__) || defined(__FDPIC__)
       info.dlpi_addr.map = NULL;
       info.dlpi_addr.got_value = NULL;
 #elif defined(__DSBT__)
@@ -152,11 +180,13 @@ dl_iterate_phdr (int (*callback) (struct dl_phdr_info *info,
       info.dlpi_tls_modid = 0;
       info.dlpi_tls_data = NULL;
       ret = (*callback) (&info, sizeof (struct dl_phdr_info), data);
-      if (ret)
-        return ret;
     }
-   /* Then invoke callback on loaded modules, if any */
-  return __dl_iterate_phdr (callback, data);
+  /* Then invoke callback on loaded modules, if any; the lock is
+     recursive.  */
+  if (ret == 0)
+    ret = __dl_iterate_phdr (callback, data);
+  __UCLIBC_MUTEX_CONDITIONAL_UNLOCK(_dl_iterate_phdr_lock, 1);
+  return ret;
 }
 
 # endif

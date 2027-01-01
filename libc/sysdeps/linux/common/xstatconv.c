@@ -24,15 +24,8 @@
 #include <sys/syscall.h>
 #include "xstatconv.h"
 
-/* These conversions are only used when the kernel returns the legacy
-   kernel_stat/kernel_stat64 structs, i.e. on arches whose headers still have
-   the old stat syscalls: the classic ARCH_HAS_DEPRECATED_SYSCALLS arches, and
-   a no-deprecated arch built against an old kernel (e.g. nds32 on linux-3.4,
-   which still has __NR_fstat).  Modern asm-generic arches go through
-   statx/fstatat64, never reference these, and have no kernel_stat in their
-   bits/kernel_stat.h -- so compile to nothing there.  */
-#if defined(__ARCH_HAS_DEPRECATED_SYSCALLS__) \
-    || (defined(__NR_fstat) && !(__WORDSIZE == 64 && defined(__NR_newfstatat)))
+/* Empty where the kernel's struct stat is ours, see xstatconv.h.  */
+#ifdef __KERNEL_STAT_NEEDS_CONV
 
 void __xstat_conv(struct kernel_stat *kbuf, struct stat *buf)
 {
@@ -48,12 +41,18 @@ void __xstat_conv(struct kernel_stat *kbuf, struct stat *buf)
 	buf->st_size = kbuf->st_size;
 	buf->st_blksize = kbuf->st_blksize;
 	buf->st_blocks = kbuf->st_blocks;
+#ifdef __KERNEL_STAT_HAS_NO_NSEC__
+	buf->st_atim.tv_sec = kbuf->__st_atime;
+	buf->st_mtim.tv_sec = kbuf->__st_mtime;
+	buf->st_ctim.tv_sec = kbuf->__st_ctime;
+#else
 	buf->st_atim.tv_sec = kbuf->st_atim.tv_sec;
 	buf->st_atim.tv_nsec = kbuf->st_atim.tv_nsec;
 	buf->st_mtim.tv_sec = kbuf->st_mtim.tv_sec;
 	buf->st_mtim.tv_nsec = kbuf->st_mtim.tv_nsec;
 	buf->st_ctim.tv_sec = kbuf->st_ctim.tv_sec;
 	buf->st_ctim.tv_nsec = kbuf->st_ctim.tv_nsec;
+#endif
 }
 
 void __xstat32_conv(struct kernel_stat64 *kbuf, struct stat *buf)
@@ -103,4 +102,4 @@ void __xstat64_conv(struct kernel_stat64 *kbuf, struct stat64 *buf)
 	buf->st_ctim.tv_nsec = kbuf->st_ctim.tv_nsec;
 }
 
-#endif /* __ARCH_HAS_DEPRECATED_SYSCALLS__ || __NR_fstat */
+#endif /* __KERNEL_STAT_NEEDS_CONV */

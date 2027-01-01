@@ -18,6 +18,12 @@
 /* change first options based on what glibc does */
 
 #ifndef __UCLIBC_HAS_THREADS_NATIVE__
+/* linuxthreads has no barriers, no spin locks, no timed rwlocks and no
+   pthread_attr_setstack/getstack */
+# undef _POSIX_BARRIERS
+# undef _POSIX_SPIN_LOCKS
+# undef _POSIX_TIMEOUTS
+# undef _POSIX_THREAD_ATTR_STACKADDR
 # undef _POSIX_THREAD_PROCESS_SHARED
 # define _POSIX_THREAD_PROCESS_SHARED	-1
 # undef _POSIX_CLOCK_SELECTION
@@ -38,7 +44,6 @@
 # undef _POSIX_THREAD_SAFE_FUNCTIONS
 # undef _POSIX_THREAD_PRIORITY_SCHEDULING
 # undef _POSIX_THREAD_ATTR_STACKSIZE
-# undef _POSIX_THREAD_ATTR_STACKADDR
 # undef _POSIX_THREAD_PRIO_INHERIT
 # undef _POSIX_THREAD_PRIO_PROTECT
 # undef _POSIX_SEMAPHORES
@@ -50,9 +55,6 @@
 # undef _POSIX_CPUTIME
 # undef _POSIX_THREAD_CPUTIME
 # undef _POSIX_READER_WRITER_LOCKS
-# undef _POSIX_TIMEOUTS
-# undef _POSIX_SPIN_LOCKS
-# undef _POSIX_BARRIERS
 # undef _POSIX_MESSAGE_PASSING
 # undef _POSIX_THREAD_PROCESS_SHARED
 # undef _POSIX_CLOCK_SELECTION
@@ -78,7 +80,6 @@
 #undef _POSIX_TRACE_INHERIT
 #undef _POSIX_TRACE_LOG
 #undef _POSIX_TYPED_MEMORY_OBJECTS
-#undef _POSIX_SPAWN
 
 #if 0 /* does uClibc support these? */
 # undef _POSIX_ASYNCHRONOUS_IO
@@ -94,14 +95,6 @@
 #if 0 /*ndef __UCLIBC_HAS_POSIX_TIMERS__*/
 # undef _POSIX_TIMERS
 # undef _POSIX_THREAD_CPUTIME
-#endif
-
-#if 0 /*ndef __UCLIBC_HAS_POSIX_BARRIERS__*/
-# undef _POSIX_BARRIERS
-#endif
-
-#if 0 /*ndef __UCLIBC_HAS_POSIX_SPINLOCKS__*/
-# undef _POSIX_SPIN_LOCKS
 #endif
 
 #ifndef __ARCH_USE_MMU__
@@ -124,6 +117,11 @@
 
 #ifndef __UCLIBC_HAS_SOCKET__
 # undef _POSIX_RAW_SOCKETS
+#endif
+
+/* posix_spawn is in librt with UCLIBC_HAS_ADVANCED_REALTIME.  */
+#ifndef __UCLIBC_HAS_ADVANCED_REALTIME__
+# undef _POSIX_SPAWN
 #endif
 
 #endif /* bits/uClibc_posix_opt.h */

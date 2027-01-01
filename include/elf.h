@@ -347,6 +347,10 @@ typedef struct
 /* Ubicom IP2xxx; no ABI */
 #define EM_IP2K_OLD		0x8217
 
+/* Ubicom32; no ABI number assigned */
+#define EM_UBICOM32		0xde3d
+#define EM_UBICOM32MATH		0xde3e
+
 #define EM_MT                   0x2530  /* Morpho MT; no ABI */
 
 /* MSP430 magic number
@@ -1783,6 +1787,7 @@ typedef struct
 #define SHT_MIPS_EH_REGION     0x70000027
 #define SHT_MIPS_XLATE_OLD     0x70000028
 #define SHT_MIPS_PDR_EXCEPTION 0x70000029
+#define SHT_MIPS_XHASH	       0x7000002b
 
 /* Legal values for sh_flags field of Elf32_Shdr.  */
 
@@ -2025,7 +2030,13 @@ typedef struct
    PLT is writable.  For a non-writable PLT, this is omitted or has a zero
    value.  */
 #define DT_MIPS_RWPLT        0x70000034
-#define DT_MIPS_NUM	     0x35
+/* An alternative description of the classic MIPS RLD_MAP that is usable
+   in a PIE as it stores a relative offset from the address of the tag
+   rather than an absolute address.  */
+#define DT_MIPS_RLD_MAP_REL  0x70000035
+/* GNU-style hash table with xlat.  */
+#define DT_MIPS_XHASH	     0x70000036
+#define DT_MIPS_NUM	     0x37
 
 /* Legal values for DT_MIPS_FLAGS Elf32_Dyn entry.  */
 
@@ -2215,6 +2226,26 @@ typedef Elf32_Addr Elf32_Conflict;
 #define R_PARISC_LTOFF_TP16F	229	/* 16 bits LT-TP-rel. address.  */
 #define R_PARISC_LTOFF_TP16WF	230	/* 16 bits LT-TP-rel. address.  */
 #define R_PARISC_LTOFF_TP16DF	231	/* 16 bits LT-TP-rel. address.  */
+#define R_PARISC_GNU_VTENTRY	232
+#define R_PARISC_GNU_VTINHERIT	233
+#define R_PARISC_TLS_GD21L	234	/* GD 21-bit left.  */
+#define R_PARISC_TLS_GD14R	235	/* GD 14-bit right.  */
+#define R_PARISC_TLS_GDCALL	236	/* GD call to __t_g_a.  */
+#define R_PARISC_TLS_LDM21L	237	/* LD module 21-bit left.  */
+#define R_PARISC_TLS_LDM14R	238	/* LD module 14-bit right.  */
+#define R_PARISC_TLS_LDMCALL	239	/* LD module call to __t_g_a.  */
+#define R_PARISC_TLS_LDO21L	240	/* LD offset 21-bit left.  */
+#define R_PARISC_TLS_LDO14R	241	/* LD offset 14-bit right.  */
+#define R_PARISC_TLS_DTPMOD32	242	/* DTP module 32-bit.  */
+#define R_PARISC_TLS_DTPMOD64	243	/* DTP module 64-bit.  */
+#define R_PARISC_TLS_DTPOFF32	244	/* DTP offset 32-bit.  */
+#define R_PARISC_TLS_DTPOFF64	245	/* DTP offset 64-bit.  */
+#define R_PARISC_TLS_LE21L	R_PARISC_TPREL21L
+#define R_PARISC_TLS_LE14R	R_PARISC_TPREL14R
+#define R_PARISC_TLS_IE21L	R_PARISC_LTOFF_TP21L
+#define R_PARISC_TLS_IE14R	R_PARISC_LTOFF_TP14R
+#define R_PARISC_TLS_TPREL32	R_PARISC_TPREL32
+#define R_PARISC_TLS_TPREL64	R_PARISC_TPREL64
 #define R_PARISC_HIRESERVE	255
 
 /* Legal values for p_type field of Elf32_Phdr/Elf64_Phdr.  */
@@ -2926,6 +2957,11 @@ typedef Elf32_Addr Elf32_Conflict;
 
 /* SH specific declarations */
 
+/* SH flags.  */
+#define EF_SH_PIC		0x100	/* Segments of an FDPIC binary may
+					   be relocated independently.  */
+#define EF_SH_FDPIC		0x8000	/* Uses the FDPIC ABI.  */
+
 /* SH specific values for `st_other'.  */
 
 /* If set, this is a symbol pointing to SHmedia code, which will be branched
@@ -2972,6 +3008,12 @@ typedef Elf32_Addr Elf32_Conflict;
 #define	R_SH_GOTPC		167
 #define	R_SH_RELATIVE_LOW16	197
 #define	R_SH_RELATIVE_MEDLOW16	198
+#define	R_SH_GOTFUNCDESC	203
+#define	R_SH_GOTFUNCDESC20	204
+#define	R_SH_GOTOFFFUNCDESC	205
+#define	R_SH_GOTOFFFUNCDESC20	206
+#define	R_SH_FUNCDESC		207
+#define	R_SH_FUNCDESC_VALUE	208
 #define	R_SH_IMM_LOW16		246
 #define	R_SH_IMM_LOW16_PCREL	247
 #define	R_SH_IMM_MEDLOW16	248
@@ -3212,6 +3254,40 @@ typedef Elf32_Addr Elf32_Conflict;
 					   with signed low */
 #define R_M32R_GOTOFF_LO	64	/* Low 16 bit offset to GOT */
 #define R_M32R_NUM		256	/* Keep this the last entry. */
+
+/* v850 relocations.  */
+#define R_V850_NONE		0
+#define R_V850_9_PCREL		1
+#define R_V850_22_PCREL		2
+#define R_V850_HI16_S		3
+#define R_V850_HI16		4
+#define R_V850_LO16		5
+#define R_V850_32		6
+#define R_V850_16		7
+#define R_V850_8		8
+#define R_V850_SDA_16_16_OFFSET	9	/* For ld.b, st.b, set1, clr1,
+					   not1, tst1, movea, movhi */
+#define R_V850_SDA_15_16_OFFSET	10	/* For ld.w, ld.h, ld.hu, st.w, st.h */
+#define R_V850_ZDA_16_16_OFFSET	11	/* For ld.b, st.b, set1, clr1,
+					   not1, tst1, movea, movhi */
+#define R_V850_ZDA_15_16_OFFSET	12	/* For ld.w, ld.h, ld.hu, st.w, st.h */
+#define R_V850_TDA_6_8_OFFSET	13	/* For sst.w, sld.w */
+#define R_V850_TDA_7_8_OFFSET	14	/* For sst.h, sld.h */
+#define R_V850_TDA_7_7_OFFSET	15	/* For sst.b, sld.b */
+#define R_V850_TDA_16_16_OFFSET	16	/* For set1, clr1, not1, tst1,
+					   movea, movhi */
+/* CYGNUS LOCAL v850e */
+#define R_V850_TDA_4_5_OFFSET		17	/* For sld.hu */
+#define R_V850_TDA_4_4_OFFSET		18	/* For sld.bu */
+#define R_V850_SDA_16_16_SPLIT_OFFSET	19	/* For ld.bu */
+#define R_V850_ZDA_16_16_SPLIT_OFFSET	20	/* For ld.bu */
+#define R_V850_CALLT_6_7_OFFSET		21	/* For callt */
+#define R_V850_CALLT_16_16_OFFSET	22	/* For callt */
+/* END CYGNUS LOCAL */
+#define R_V850_GNU_VTINHERIT	23
+#define R_V850_GNU_VTENTRY	24
+/* Keep this the last entry.  */
+#define R_V850_NUM		25
 
 /* Atmel AVR32 relocations.  */
 #define R_AVR32_NONE           0
@@ -3993,6 +4069,63 @@ typedef Elf32_Addr Elf32_Conflict;
 #define R_LARCH_32_PCREL		99
 #define R_LARCH_RELAX			100
 #define R_LARCH_NUM			101
+
+/* Ubicom32 specific definitions.  */
+
+/* Processor specific flags for the ELF header e_flags field.  */
+#define EF_UBICOM32_VMASK	0x0000ffff	/* ISA version mask */
+#define EF_UBICOM32_PIC		0x80000000	/* -fpic */
+#define EF_UBICOM32_FDPIC	0x40000000	/* -mfdpic */
+#define EF_UBICOM32_PIC_FLAGS	(EF_UBICOM32_PIC | EF_UBICOM32_FDPIC)
+
+/* Ubicom32 relocs.  */
+#define R_UBICOM32_NONE                     0
+#define R_UBICOM32_16                       1
+#define R_UBICOM32_32                       2
+#define R_UBICOM32_LO16                     3
+#define R_UBICOM32_HI16                     4
+#define R_UBICOM32_21_PCREL                 5
+#define R_UBICOM32_24_PCREL                 6
+#define R_UBICOM32_HI24                     7
+#define R_UBICOM32_LO7_S                    8
+#define R_UBICOM32_LO7_2_S                  9
+#define R_UBICOM32_LO7_4_S                  10
+#define R_UBICOM32_LO7_D                    11
+#define R_UBICOM32_LO7_2_D                  12
+#define R_UBICOM32_LO7_4_D                  13
+#define R_UBICOM32_32_HARVARD               14
+#define R_UBICOM32_LO7_CALLI                15
+#define R_UBICOM32_LO16_CALLI               16
+#define R_UBICOM32_GOT_HI24                 17
+#define R_UBICOM32_GOT_LO7_S                18
+#define R_UBICOM32_GOT_LO7_2_S              19
+#define R_UBICOM32_GOT_LO7_4_S              20
+#define R_UBICOM32_GOT_LO7_D                21
+#define R_UBICOM32_GOT_LO7_2_D              22
+#define R_UBICOM32_GOT_LO7_4_D              23
+#define R_UBICOM32_FUNCDESC_GOT_HI24        24
+#define R_UBICOM32_FUNCDESC_GOT_LO7_S       25
+#define R_UBICOM32_FUNCDESC_GOT_LO7_2_S     26
+#define R_UBICOM32_FUNCDESC_GOT_LO7_4_S     27
+#define R_UBICOM32_FUNCDESC_GOT_LO7_D       28
+#define R_UBICOM32_FUNCDESC_GOT_LO7_2_D     29
+#define R_UBICOM32_FUNCDESC_GOT_LO7_4_D     30
+#define R_UBICOM32_GOT_LO7_CALLI            31
+#define R_UBICOM32_FUNCDESC_GOT_LO7_CALLI   32
+#define R_UBICOM32_FUNCDESC_VALUE           33
+#define R_UBICOM32_FUNCDESC                 34
+#define R_UBICOM32_GOT_LO                   35
+#define R_UBICOM32_GOT_HI                   36
+#define R_UBICOM32_FUNCDESC_GOT_LO          37
+#define R_UBICOM32_FUNCDESC_GOT_HI          38
+#define R_UBICOM32_LO7_LEAI                 39
+#define R_UBICOM32_LO16_LEAI                40
+#define R_UBICOM32_GOT_LO_LEAI              41
+#define R_UBICOM32_FUNCDESC_GOT_LO_LEAI     42
+#define R_UBICOM32_GNU_VTINHERIT            200
+#define R_UBICOM32_GNU_VTENTRY              201
+/* Keep this the last entry.  */
+#define R_UBICOM32_NUM                      43
 
 #ifdef	__cplusplus
 }

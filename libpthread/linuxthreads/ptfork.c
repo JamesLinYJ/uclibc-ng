@@ -26,13 +26,22 @@
 #include <unistd.h>
 #include "pthread.h"
 #include "internals.h"
+#include <not-cancel.h>
+#include "internal/fork_hooks.h"
+#pragma weak _dl_iterate_phdr_reset
+
+extern int _errno;
+extern int _h_errno;
 
 struct handler_list {
   void (*handler)(void);
   struct handler_list * next;
 };
 
-static pthread_mutex_t pthread_atfork_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Recursive, because fork holds it while a signal can arrive whose handler
+   calls fork, too.  */
+static pthread_mutex_t pthread_atfork_lock =
+  PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static struct handler_list * pthread_atfork_prepare = NULL;
 static struct handler_list * pthread_atfork_parent = NULL;
 static struct handler_list * pthread_atfork_child = NULL;
@@ -126,12 +135,18 @@ static pid_t __fork(void)
     __libc_lock_init_adaptive(__malloc_heap_lock);
     __libc_lock_init(__malloc_sbrk_lock);
 #endif
-    __libc_lock_init_adaptive(pthread_atfork_lock);
+    __libc_lock_init_recursive(pthread_atfork_lock);
     __pthread_reset_main_thread();
     __fresetlockfiles();
+    /* dlopen holds it while it loads.  */
+    if (&_dl_iterate_phdr_reset != NULL)
+      _dl_iterate_phdr_reset ();
     __pthread_once_fork_child();
     pthread_call_handlers(child);
   } else {
+    /* The handlers must not lose the errno of a failed fork.  */
+    int saved_errno = errno;
+
 #if defined(__MALLOC_STANDARD__) || defined(__MALLOC_SIMPLE__)
     __pthread_mutex_unlock(&__malloc_lock);
 #elif defined(__MALLOC__)
@@ -144,22 +159,63 @@ static pid_t __fork(void)
     __pthread_mutex_unlock(&pthread_atfork_lock);
     __pthread_once_fork_parent();
     pthread_call_handlers(parent);
+    if (pid < 0)
+      __set_errno(saved_errno);
   }
   return pid;
 }
 strong_alias(__fork,fork)
-strong_alias(__fork,vfork)
 
-#else
+/* POSIX.1-2024 _Fork: fork without the atfork handlers.  The child still
+   needs its thread descriptor to describe the child: p_pid would stay the
+   parent's, and pthread_kill (pthread_self (), sig) in the child would
+   then signal the parent.
 
-/* We can't support pthread_atfork without MMU, since we don't have
-   fork(), and we can't offer the correct semantics for vfork().
-   But instead of failing, just provide a dummy */
-int pthread_atfork(void (*prepare)(void),
-                  void (*parent)(void),
-                  void (*child)(void))
+   Only what costs nothing is done here.  __pthread_reset_main_thread
+   would free the manager's stack and close its pipe, and _Fork has to
+   stay async-signal-safe: with the allocator locked by another thread at
+   the time of the fork, free would never return.  The child is left as
+   POSIX leaves it after a fork in a threaded process -- async-signal-safe
+   functions and exec.  */
+pid_t _Fork(void)
 {
-  return 0;
+  pid_t pid = __libc_fork();
+
+  if (pid == 0)
+    {
+      pthread_descr self = thread_self();
+
+      /* The manager belongs to the parent, and so does its pipe.  Left
+	 open, the child's exit would send REQ_PROCESS_EXIT down it and
+	 take the parent's threads with it, and an exec would hand the
+	 descriptors to the new program.  Closed with the raw system
+	 call: _Fork has to stay async-signal-safe and close() is a
+	 cancellation point here.  The manager's stack is dropped, not
+	 freed -- free() wants the allocator lock, which another thread
+	 may have held when the fork happened.  */
+      if (__pthread_manager_request != -1)
+	{
+	  close_not_cancel_no_status(__pthread_manager_request);
+	  close_not_cancel_no_status(__pthread_manager_reader);
+	  __pthread_manager_request = __pthread_manager_reader = -1;
+	  __pthread_manager_thread_bos = __pthread_manager_thread_tos = NULL;
+	}
+
+      /* Carry the values over before the descriptor stops pointing at
+	 the per-thread ones.  */
+      _errno = *THREAD_GETMEM(self, p_errnop);
+      _h_errno = *THREAD_GETMEM(self, p_h_errnop);
+
+      THREAD_SETMEM(self, p_pid, getpid());
+      THREAD_SETMEM(self, p_errnop, &_errno);
+      THREAD_SETMEM(self, p_h_errnop, &_h_errno);
+      __pthread_main_thread = self;
+      THREAD_SETMEM(self, p_nextlive, self);
+      THREAD_SETMEM(self, p_prevlive, self);
+    }
+
+  return pid;
 }
+strong_alias(__fork,vfork)
 
 #endif

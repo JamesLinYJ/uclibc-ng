@@ -25,10 +25,11 @@
 #include <bits/errno.h>
 
 	.text
-	.globl	clone
-	.type clone,@function
-/* int clone(int (*fn)(void *arg), void *child_stack, int flags, void *arg) */
-clone:
+	.globl	__clone
+	.type __clone,@function
+/* int clone(int (*fn)(void *arg), void *child_stack, int flags, void *arg,
+	     pid_t *ptid, void *tls, pid_t *ctid) */
+__clone:
 	/* Sanity check arguments.  */
 	cmp.p	gr8, gr0, icc0
 	cmp	gr9, gr0, icc1
@@ -37,7 +38,11 @@ clone:
 	mov.p	gr11, gr5
 	beq	icc1, #0, .Lerror
 
-	mov.p	gr10, gr8
+	/* The kernel takes flags, stack, ptid, ctid, tls in gr8..gr12.  */
+	mov	gr10, gr8
+	mov	gr12, gr10
+	mov	gr13, gr12
+	ld	@(sp, gr0), gr11
 	setlos	#__NR_clone, gr7
 	tra	gr0,gr0
 
@@ -63,20 +68,18 @@ clone:
 #
 ###############################################################################
 .Lthread_start:
-	/* Save the PIC register.  */
-	mov	gr15, gr17
-
 	/* Call the user's function.  */
 	ldd.p	@(gr4, gr0), gr14
 	mov	gr5, gr8
 	calll	@(gr14, gr0)
 
-	/* Call _exit, rather simply inlining the syscall, such that
-	   breakpoints work.*/
-
-	mov.p	gr17, gr15
-	call	HIDDEN_JUMPTARGET(_exit)
+	/* Only this thread exits: _exit would be exit_group.  */
+	setlos	#__NR_exit, gr7
+	tra	gr0,gr0
 
 	/* Should never get here.  */
 	jmpl	@(gr0, gr0)
-	.size	clone,.-clone
+	.size	__clone,.-__clone
+
+weak_alias(__clone,clone)
+libc_hidden_def(clone)

@@ -182,7 +182,7 @@ extern int gsignal (int __sig) __THROW;
 extern void psignal (int __sig, const char *__s);
 #endif /* Use misc or POSIX 2008.  */
 
-#if 0 /*def __USE_XOPEN2K8*/
+#ifdef __USE_XOPEN2K8
 /* Print a message describing the meaning of the given signal information.  */
 extern void psiginfo (const siginfo_t *__pinfo, const char *__s);
 #endif /* POSIX 2008.  */
@@ -452,6 +452,19 @@ extern __sighandler_t sigset (int __sig, __sighandler_t __disp) __THROW;
    be defined here.  */
 # include <bits/pthreadtypes.h>
 # include <bits/sigthread.h>
+#endif
+
+#ifdef __USE_XOPEN2K24
+/* Room for any name sig2str writes, with the nul.  */
+# define SIG2STR_MAX	32
+
+/* Write the name of SIGNUM without "SIG" to STR; 0 or -1.  */
+extern int sig2str (int __signum, char *__str) __THROW;
+
+/* Store in *PNUM the signal STR names, as sig2str writes it or as
+   a decimal number; 0 or -1.  */
+extern int str2sig (const char *__restrict __str, int *__restrict __pnum)
+     __THROW;
 #endif
 
 /* The following functions are used internally in the C library and in

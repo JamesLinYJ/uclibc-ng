@@ -29,6 +29,7 @@
  */
 
 
+#include "sys/mman.h"
 #include "ldso.h"
 
 #ifdef __LDSO_CACHE_SUPPORT__
@@ -171,7 +172,8 @@ search_for_named_library(const char *name, unsigned int rflags, const char *path
 				continue;
 			for (olen = _dl_strlen(origin) - 1; olen >= 0 && origin[olen] != '/'; olen--)
 				;
-			if (olen <= 0)
+			/* olen 0 is an object in "/" itself.  */
+			if (olen < 0)
 				continue;
 			_dl_memcpy(&mylibname[0], origin, olen);
 			_dl_memcpy(&mylibname[olen], p + 7, plen - 7);
@@ -196,11 +198,39 @@ search_for_named_library(const char *name, unsigned int rflags, const char *path
 	return NULL;
 }
 
+/* The program, also when ld.so was run with it as an argument, which
+   maps it like a library.  */
+static __always_inline int dl_is_program(struct elf_resolve *tpnt)
+{
+#ifdef SHARED
+	if (tpnt == _dl_loaded_modules)
+		return 1;
+#endif
+	return tpnt->libtype == elf_executable;
+}
+
+/* The name $ORIGIN takes for the program's own paths.  Without /proc it
+   is argv[0], which may be relative and then means nothing after a
+   chdir, so only an absolute one counts.  */
+static __always_inline const char *dl_exe_origin(void)
+{
+	const char *name = _dl_loaded_modules->libname;
+
+	return name[0] == '/' ? name : NULL;
+}
+
+/* _dl_fini sets FINI_FUNCS_CALLED too, on a module that stays: only
+   one with no references left is being unloaded by dlclose.  */
+static __always_inline int dl_unloading(struct elf_resolve *tpnt)
+{
+	return (tpnt->init_flag & FINI_FUNCS_CALLED) && tpnt->usage_count == 0;
+}
+
 /* Used to return error codes back to dlopen et. al.  */
 unsigned long _dl_error_number;
 unsigned long _dl_internal_error_number;
 
-struct elf_resolve *_dl_load_shared_library(unsigned int rflags, struct dyn_elf **rpnt,
+static struct elf_resolve *load_shared_library(unsigned int rflags, struct dyn_elf **rpnt,
 	struct elf_resolve *tpnt, char *full_libname, int attribute_unused trace_loaded_objects)
 {
 	char *pnt;
@@ -222,6 +252,39 @@ struct elf_resolve *_dl_load_shared_library(unsigned int rflags, struct dyn_elf 
 		libname = pnt + 1;
 	}
 
+	/* A name without a path is looked up among the loaded modules first,
+	   as glibc and musl do: by its DT_SONAME, and by the file name of a
+	   module that was itself found by such a name.  Never the program.
+	   Only then the file system, where device and inode tell a module
+	   loaded under another name; the file may also be gone or renamed
+	   since.  */
+	if (!pnt) {
+		for (tpnt1 = _dl_loaded_modules; tpnt1; tpnt1 = tpnt1->next) {
+			const char *base = _dl_strrchr(tpnt1->libname, '/');
+			const char *soname = NULL;
+
+			if (dl_is_program(tpnt1))
+				continue;
+			base = base ? base + 1 : tpnt1->libname;
+			if (tpnt1->dynamic_info[DT_SONAME])
+				soname = (const char *) (tpnt1->dynamic_info[DT_STRTAB]
+					+ tpnt1->dynamic_info[DT_SONAME]);
+			if (((tpnt1->init_flag & DL_BY_NAME) == 0
+			     || _dl_strcmp(base, libname) != 0)
+			    && (soname == NULL || _dl_strcmp(soname, libname) != 0))
+				continue;
+			/* dlclose is unloading it: a destructor dlopens a
+			   module of its own list.  */
+			if (dl_unloading(tpnt1)) {
+				_dl_internal_error_number = LD_ERROR_UNLOADING;
+				goto goof;
+			}
+			tpnt1->usage_count++;
+			tpnt1->init_flag |= DL_OPENED2;
+			return tpnt1;
+		}
+	}
+
 	_dl_if_debug_dprint("\tfind library='%s'; searching\n", libname);
 	/* If the filename has any '/', try it straight and leave it at that.
 	   For IBCS2 compatibility under linux, we substitute the string
@@ -233,6 +296,8 @@ struct elf_resolve *_dl_load_shared_library(unsigned int rflags, struct dyn_elf 
 		if (tpnt1) {
 			return tpnt1;
 		}
+		if (_dl_internal_error_number == LD_ERROR_UNLOADING)
+			goto goof;
 	}
 
 	/*
@@ -269,19 +334,20 @@ struct elf_resolve *_dl_load_shared_library(unsigned int rflags, struct dyn_elf 
 	if (pnt) {
 		pnt += (unsigned long) tpnt->dynamic_info[DT_STRTAB];
 		_dl_if_debug_dprint("\tsearching RUNPATH='%s'\n", pnt);
-		if ((tpnt1 = search_for_named_library(libname, rflags, pnt, rpnt, NULL)) != NULL)
+		if ((tpnt1 = search_for_named_library(libname, rflags, pnt, rpnt, tpnt->libname)) != NULL)
 			return tpnt1;
 	}
 #ifdef __LDSO_RUNPATH_OF_EXECUTABLE__
         /*
          * Try the DT_RPATH of the executable itself.
          */
-        if (_dl_loaded_modules) {
+        if (_dl_loaded_modules && dl_is_program(_dl_loaded_modules)) {
             pnt = (char *) _dl_loaded_modules->dynamic_info[DT_RPATH];
             if (pnt) {
                     pnt += (unsigned long) _dl_loaded_modules->dynamic_info[DT_STRTAB];
                     _dl_if_debug_dprint("\tsearching exe's RPATH='%s'\n", pnt);
-                    if ((tpnt1 = search_for_named_library(libname, rflags, pnt, rpnt, NULL)) != NULL)
+                    if ((tpnt1 = search_for_named_library(libname, rflags, pnt, rpnt,
+                                                          dl_exe_origin())) != NULL)
                             return tpnt1;
             }
         }
@@ -363,19 +429,21 @@ struct elf_resolve *_dl_load_shared_library(unsigned int rflags, struct dyn_elf 
 	 * abusing this bug^Wrelaxed, user-friendly behaviour.
 	 */
 
-    if (_dl_loaded_modules) {
+    if (_dl_loaded_modules && dl_is_program(_dl_loaded_modules)) {
         pnt = (char *) _dl_loaded_modules->dynamic_info[DT_RUNPATH];
         if (pnt) {
             pnt += (unsigned long) _dl_loaded_modules->dynamic_info[DT_STRTAB];
             _dl_if_debug_dprint("\tsearching exe's RUNPATH='%s'\n", pnt);
-            if ((tpnt1 = search_for_named_library(libname, rflags, pnt, rpnt, NULL)) != NULL)
+            if ((tpnt1 = search_for_named_library(libname, rflags, pnt, rpnt,
+                                                  dl_exe_origin())) != NULL)
                 return tpnt1;
         }
         pnt = (char *) _dl_loaded_modules->dynamic_info[DT_RPATH];
         if (pnt) {
             pnt += (unsigned long) _dl_loaded_modules->dynamic_info[DT_STRTAB];
             _dl_if_debug_dprint("\tsearching exe's RPATH='%s'\n", pnt);
-            if ((tpnt1 = search_for_named_library(libname, rflags, pnt, rpnt, NULL)) != NULL)
+            if ((tpnt1 = search_for_named_library(libname, rflags, pnt, rpnt,
+                                                  dl_exe_origin())) != NULL)
                 return tpnt1;
         }
     }
@@ -390,6 +458,23 @@ goof:
 		_dl_error_number = LD_ERROR_NOFILE;
 	_dl_if_debug_dprint("Bummer: could not find '%s'!\n", libname);
 	return NULL;
+}
+
+struct elf_resolve *_dl_load_shared_library(unsigned int rflags, struct dyn_elf **rpnt,
+	struct elf_resolve *tpnt, char *full_libname, int trace_loaded_objects)
+{
+	struct elf_resolve *tpnt1;
+
+	tpnt1 = load_shared_library(rflags, rpnt, tpnt, full_libname,
+				    trace_loaded_objects);
+	if (tpnt1 && !_dl_strrchr(full_libname, '/')) {
+		const char *base = _dl_strrchr(tpnt1->libname, '/');
+
+		base = base ? base + 1 : tpnt1->libname;
+		if (_dl_strcmp(base, full_libname) == 0)
+			tpnt1->init_flag |= DL_BY_NAME;
+	}
+	return tpnt1;
 }
 
 /* Define the _dl_library_offset for the architectures that need it */
@@ -543,6 +628,10 @@ struct elf_resolve *_dl_load_elf_shared_library(unsigned int rflags,
 	DL_INIT_LOADADDR_EXTRA_DECLS
 
 	libaddr = 0;
+	/* An earlier place of this search found the module being unloaded:
+	   no other copy of it, and the error stays.  */
+	if (_dl_internal_error_number == LD_ERROR_UNLOADING)
+		return NULL;
 	infile = _dl_open(libname, O_RDONLY, 0);
 	if (infile < 0) {
 		_dl_internal_error_number = LD_ERROR_NOFILE;
@@ -566,6 +655,13 @@ struct elf_resolve *_dl_load_elf_shared_library(unsigned int rflags,
 	/* Check if file is already loaded */
 	for (tpnt = _dl_loaded_modules; tpnt; tpnt = tpnt->next) {
 		if (tpnt->st_dev == st.st_dev && tpnt->st_ino == st.st_ino) {
+			/* dlclose is unloading it: a destructor dlopens a
+			   module of its own list.  */
+			if (dl_unloading(tpnt)) {
+				_dl_internal_error_number = LD_ERROR_UNLOADING;
+				_dl_close(infile);
+				return NULL;
+			}
 			/* Already loaded */
 			tpnt->usage_count++;
 			tpnt->init_flag |= DL_OPENED2;
@@ -839,7 +935,7 @@ struct elf_resolve *_dl_load_elf_shared_library(unsigned int rflags,
 	tpnt->n_phent = epnt->e_phnum;
 	tpnt->rtld_flags = rflags | rtld_flags;
 #ifdef __LDSO_STANDALONE_SUPPORT__
-	tpnt->l_entry = epnt->e_entry;
+	tpnt->l_entry = (ElfW(Addr)) DL_RELOC_ADDR(lib_loadaddr, epnt->e_entry);
 #endif
 
 #if defined(USE_TLS) && USE_TLS
@@ -859,7 +955,7 @@ struct elf_resolve *_dl_load_elf_shared_library(unsigned int rflags,
 		tpnt->l_tls_initimage = (void *) tlsppnt->p_vaddr;
 
 		/* Assign the next available module ID.  */
-		tpnt->l_tls_modid = _dl_next_tls_modid ();
+		tpnt->l_tls_modid = _dl_next_tls_modid ((struct link_map *) tpnt);
 
 		/* We know the load address, so add it to the offset. */
 #ifdef __LDSO_STANDALONE_SUPPORT__
@@ -907,8 +1003,6 @@ struct elf_resolve *_dl_load_elf_shared_library(unsigned int rflags,
 	if (*rpnt)
 		(*rpnt)->dyn = tpnt;
 	tpnt->usage_count++;
-	if (tpnt->rtld_flags & RTLD_NODELETE)
-		tpnt->usage_count++;
 #ifdef __LDSO_STANDALONE_SUPPORT__
 	tpnt->libtype = (epnt->e_type == ET_DYN) ? elf_lib : elf_executable;
 #else
@@ -992,7 +1086,8 @@ struct elf_resolve *_dl_load_elf_shared_library(unsigned int rflags,
 		 * Setup dsbt slot for this module in dsbt of all modules.
 		 */
 		for (t = _dl_loaded_modules; t; t = t->next)
-			t->dsbt_table[idx] = dsbt;
+			if (idx < t->dsbt_size)
+				t->dsbt_table[idx] = dsbt;
 		_dl_ldso_dsbt[idx] = dsbt;
 		_dl_memcpy(dsbt, _dl_ldso_dsbt,
 			   tpnt->dsbt_size * sizeof(tpnt->dsbt_table[0]));
@@ -1033,8 +1128,10 @@ int _dl_fixup(struct dyn_elf *rpnt, struct r_scope_elem *scope, int now_flag)
 	}
 
 #if !defined(__FDPIC__) && !defined(__FRV_FDPIC__) && !defined(__DSBT__)
-	/* Process DT_RELR relative relocations */
-	DL_RELOCATE_RELR(tpnt);
+	/* Process DT_RELR relative relocations, once: dlopen comes here
+	   again for the modules it finds loaded already.  */
+	if (!(tpnt->init_flag & RELOCS_DONE))
+		DL_RELOCATE_RELR(tpnt);
 #endif
 
 	reloc_size = tpnt->dynamic_info[DT_RELOC_TABLE_SIZE];
@@ -1042,6 +1139,13 @@ int _dl_fixup(struct dyn_elf *rpnt, struct r_scope_elem *scope, int now_flag)
    range.  Note that according to the ELF spec, this is completely legal! */
 #ifdef ELF_MACHINE_PLTREL_OVERLAP
 	reloc_size -= tpnt->dynamic_info [DT_PLTRELSZ];
+#elif defined(ELF_MACHINE_PLTREL_MAY_OVERLAP)
+	/* Others, like ia64, leave it to the linker: take DT_JMPREL out
+	   when it ends the DT_REL* table.  */
+	if (tpnt->dynamic_info[DT_JMPREL] && tpnt->dynamic_info[DT_RELOC_TABLE_ADDR]
+	    && tpnt->dynamic_info[DT_RELOC_TABLE_ADDR] + reloc_size
+	       == tpnt->dynamic_info[DT_JMPREL] + tpnt->dynamic_info[DT_PLTRELSZ])
+		reloc_size -= tpnt->dynamic_info[DT_PLTRELSZ];
 #endif
 	if (tpnt->dynamic_info[DT_RELOC_TABLE_ADDR] &&
 	    !(tpnt->init_flag & RELOCS_DONE)) {
@@ -1058,8 +1162,10 @@ int _dl_fixup(struct dyn_elf *rpnt, struct r_scope_elem *scope, int now_flag)
 		goof += _dl_parse_relocation_information(rpnt, scope,
 				reloc_addr,
 				reloc_size);
-		tpnt->init_flag |= RELOCS_DONE;
 	}
+	/* Also without relocations: _dl_try_allocate_static_tls can then
+	   set up the module's static TLS at once.  */
+	tpnt->init_flag |= RELOCS_DONE;
 	if (tpnt->dynamic_info[DT_BIND_NOW])
 		now_flag = RTLD_NOW;
 	if (tpnt->dynamic_info[DT_JMPREL] &&
@@ -1067,9 +1173,10 @@ int _dl_fixup(struct dyn_elf *rpnt, struct r_scope_elem *scope, int now_flag)
 	     (now_flag && !(tpnt->rtld_flags & now_flag)))) {
 		tpnt->rtld_flags |= now_flag;
 		if (!(tpnt->rtld_flags & RTLD_NOW)) {
-			_dl_parse_lazy_relocation_information(rpnt,
+			if (_dl_parse_lazy_relocation_information(rpnt,
 					tpnt->dynamic_info[DT_JMPREL],
-					tpnt->dynamic_info [DT_PLTRELSZ]);
+					tpnt->dynamic_info [DT_PLTRELSZ]))
+				goof++;
 		} else {
 			goof += _dl_parse_relocation_information(rpnt, scope,
 					tpnt->dynamic_info[DT_JMPREL],

@@ -73,19 +73,14 @@
    })							\
 )
 
-#define INTERNAL_SYSCALL_DECL(err) long int err
-
 #define INTERNAL_SYSCALL_NCS(name, err, nr, args...)	\
 (__extension__ \
   ({							\
     DO_INLINE_SYSCALL_NCS (name, nr, args)		\
-    err = _r10;						\
-    _retval;						\
+    /* r10 flags the error; fold it into -errno.  */	\
+    _r10 == -1 ? -_retval : _retval;			\
    }) \
 )
-#define INTERNAL_SYSCALL_ERROR_P(val, err)	(err == -1)
-
-#define INTERNAL_SYSCALL_ERRNO(val, err)	(val)
 
 #define LOAD_ARGS_0()
 #define LOAD_REGS_0
@@ -151,7 +146,7 @@
 #define ASM_CLOBBERS_6	ASM_CLOBBERS_6_COMMON , "b7"
 #define ASM_CLOBBERS_6_COMMON	, "out6", "out7",			\
   /* Non-stacked integer registers, minus r8, r10, r15.  */		\
-  "r2", "r3", "r9", "r11", "r12", "r13", "r14", "r16", "r17", "r18",	\
+  "r2", "r3", "r9", "r11", "r13", "r14", "r16", "r17", "r18",		\
   "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27",	\
   "r28", "r29", "r30", "r31",						\
   /* Predicate registers.  */						\

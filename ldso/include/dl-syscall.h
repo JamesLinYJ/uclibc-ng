@@ -25,7 +25,12 @@ extern int _dl_errno;
 #define _SYS_MMAN_H 1
 #include <bits/mman.h>
 
-#if defined(__ARCH_HAS_DEPRECATED_SYSCALLS__) && (!defined(__UCLIBC_USE_TIME64__) || defined(__sparc__))
+/* Same test as __KERNEL_STAT_NEEDS_CONV in libc's xstatconv.h: the kernel
+ * hands back its own legacy struct stat.  Besides the deprecated-syscall
+ * arches that is nds32 with the Andes BSP kernel (Linux 3.4).  */
+#if (defined(__ARCH_HAS_DEPRECATED_SYSCALLS__) \
+     || (defined(__nds32__) && defined(__NR_SYSCALL_BASE))) \
+    && (!defined(__UCLIBC_USE_TIME64__) || defined(__sparc__))
 /* Pull in whatever this particular arch's kernel thinks the kernel version of
  * struct stat should look like.  It turns out that each arch has a different
  * opinion on the subject, and different kernel revs use different names... */
@@ -229,7 +234,7 @@ static __always_inline _syscall4(int, _dl_readlink, int, id, const char *, path,
 
 #ifdef __NR_pread64
 #define __NR___syscall_pread __NR_pread64
-#ifdef __UCLIBC_SYSCALL_ALIGN_64BIT__
+#if defined(__UCLIBC_SYSCALL_ALIGN_64BIT__) || defined(__SH_FDPIC__)
 static __always_inline _syscall6(ssize_t, __syscall_pread, int, fd, void *, buf, size_t, dummy,
 			size_t, count, off_t, offset_hi, off_t, offset_lo)
 

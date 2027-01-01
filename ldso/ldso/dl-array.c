@@ -30,6 +30,16 @@
 
 #include "ldso.h"
 
+#if defined(__SH_FDPIC__) || defined(__BFIN_FDPIC__) || defined(__ia64__)
+/* The array holds function pointers already.  On Blackfin FDPIC, as on
+   SH FDPIC, each entry is the address of a function descriptor, not an
+   entry point, so it must not be wrapped in a new descriptor.  */
+# define DL_CALL_ARRAY_FUNC(FN, LOADADDR) ((FN)())
+#else
+# define DL_CALL_ARRAY_FUNC(FN, LOADADDR) \
+	DL_CALL_FUNC_AT_ADDR(FN, LOADADDR, (void (*)(void)))
+#endif
+
 static void _dl_run_array_forward(unsigned long array, unsigned long size,
                                   DL_LOADADDR_TYPE loadaddr)
 {
@@ -42,7 +52,7 @@ static void _dl_run_array_forward(unsigned long array, unsigned long size,
 		for (j = 0; j < jm; ++j) {
 			void (*dl_elf_func) (void);
 			dl_elf_func = (void (*)(void)) (intptr_t) addrs[j];
-			DL_CALL_FUNC_AT_ADDR (dl_elf_func, loadaddr, (void (*)(void)));
+			DL_CALL_ARRAY_FUNC (dl_elf_func, loadaddr);
 		}
 	}
 }
@@ -70,7 +80,7 @@ void _dl_run_fini_array(struct elf_resolve *tpnt)
 		while (i-- > 0) {
 			void (*dl_elf_func) (void);
 			dl_elf_func = (void (*)(void)) (intptr_t) array[i];
-			DL_CALL_FUNC_AT_ADDR (dl_elf_func, tpnt->loadaddr, (void (*)(void)));
+			DL_CALL_ARRAY_FUNC (dl_elf_func, tpnt->loadaddr);
 		}
 	}
 }

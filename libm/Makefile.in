@@ -22,7 +22,21 @@
 
 subdirs += libm libm/$(TARGET_ARCH)
 
-CFLAGS-libm := -DNOT_IN_libc -DIS_IN_libm $(SSP_ALL_CFLAGS)
+CFLAGS-libm := -DNOT_IN_libc -DIS_IN_libm
+
+# -fexcess-precision=standard for the imported implementations only: they are
+# written for a double that is a double, which on x87 the compiler otherwise
+# breaks by keeping intermediates 80 bits wide.  fdlibm must not get it -- it
+# lives off that extra width, and rounding it away costs an ulp in cos, sinh and
+# tanh on i686.  libm/accurate does not need it either, since x87-precision.h
+# puts the FPU itself at 53 bits, which is stronger.  check_gcc because gcc
+# learned the option in 4.5 and the avr32 toolchain predates that.
+CFLAGS-y-libm/optimized := $(call check_gcc,-fexcess-precision=standard,)
+# sqrt and fma have to round in the current mode; without this gcc
+# folds the expressions that find it out as if it were to nearest (musl
+# and glibc build all of libm so).
+CFLAGS-e_sqrt.c := -frounding-math
+CFLAGS-s_fma.c := -frounding-math
 
 libm_DIR:=$(top_srcdir)libm
 libm_OUT:=$(top_builddir)libm
@@ -35,12 +49,18 @@ libm_SUBARCH_DIR:=$(libm_DIR)/$(TARGET_ARCH)/$(TARGET_SUBARCH)
 libm_SUBARCH_OUT:=$(libm_OUT)/$(TARGET_ARCH)/$(TARGET_SUBARCH)
 endif
 
+
 ifeq ($(UCLIBC_HAS_FPU),y)
 ifeq ($(DO_C99_MATH),y)
 -include $(libm_ARCH_DIR)/Makefile.arch
 -include $(libm_SUBARCH_DIR)/Makefile.arch
 endif
 endif
+
+# The arch objects may sit below libm/$(TARGET_ARCH) (sh/sh4, powerpc/e500/fpu)
+# or beside it (sparc64 uses libm/sparc); an O= build has to create those too.
+libm_ARCH_SUBDIRS := $(filter-out libm/$(TARGET_ARCH),$(patsubst $(top_builddir)%/,%,$(sort $(dir $(libm-a-y)))))
+subdirs += $(libm_ARCH_SUBDIRS)
 
 FL_MSRC := float_wrappers.c
 LD_MSRC := ldouble_wrappers.c
@@ -49,7 +69,7 @@ ifeq ($(DO_C99_MATH),y)
 libm_CSRC := \
 	e_acos.c e_acosh.c e_asin.c e_atan2.c e_atanh.c e_cosh.c \
 	e_exp.c e_exp10.c e_fmod.c e_hypot.c \
-	e_lgamma_r.c e_log.c e_log2.c e_log10.c \
+	e_lgamma_r.c e_tgamma.c e_log.c e_log2.c e_log10.c \
 	e_pow.c e_remainder.c e_rem_pio2.c e_scalb.c e_sinh.c \
 	e_sqrt.c k_cos.c k_rem_pio2.c k_sin.c k_tan.c \
 	s_asinh.c s_atan.c s_cbrt.c s_ceil.c s_copysign.c s_cos.c \
@@ -90,7 +110,7 @@ libm_CSRC := \
 	w_scalb.c w_scalbf.c w_scalbl.c 
 
 ifeq ($(UCLIBC_HAS_FENV),y)
-	libm_CSRC += k_standard.c k_standardf.c k_standardl.c
+	libm_CSRC += k_standard.c k_standardf.c k_standardl.c ftestexceptflag.c
 endif
 
 FL_MOBJ := \
@@ -245,6 +265,12 @@ LD_MOBJ += \
 	ynl.o
 endif
 
+# ISO C23; each file has the double, float and long double forms.
+libm_CSRC += $(addprefix c23/,roundeven.c nextup.c llogb.c fromfp.c \
+	fmaximum.c totalorder.c payload.c canonicalize.c sinpi.c asinpi.c \
+	exp10m1.c log2p1.c rootn.c fadd.c faddl.c)
+subdirs += libm/c23
+
 else
 
 # This list of math functions was taken from POSIX/IEEE 1003.1b-1993
@@ -292,7 +318,44 @@ endif
 endif
 endif
 
-libm_SRC := $(patsubst %.c,$(libm_DIR)/%.c,$(libm_CSRC))
+# Implementation variant from the config: a file in libm/optimized or
+# libm/accurate replaces the generic fdlibm one of the same name.  What has no
+# variant file keeps the generic version, so a switch changes only what has
+# actually been ported.  "accurate" wins over "optimized" where both exist.
+#
+# Two rules for adding one: it needs a generic file of the same name in
+# libm_CSRC above (or it would add a function this configuration does not
+# build), and a table it needs goes beside it under its own name, the way
+# exp_data.c does.  The variants also build on fma, which is why both of them
+# select DO_C99_MATH -- without that the POSIX-only list has no s_fma.c.
+libm_ACC_SRC :=
+libm_OPT_SRC :=
+ifeq ($(UCLIBC_LIBM_ACCURATE),y)
+libm_ACC_SRC := $(wildcard $(libm_DIR)/accurate/*.c)
+libm_OPT_SRC := $(wildcard $(libm_DIR)/optimized/*.c)
+endif
+ifeq ($(UCLIBC_LIBM_OPTIMIZED),y)
+libm_OPT_SRC := $(wildcard $(libm_DIR)/optimized/*.c)
+endif
+libm_OPT_SRC := $(foreach f,$(libm_OPT_SRC),\
+	$(if $(filter $(notdir $(f)),$(notdir $(libm_ACC_SRC))),,$(f)))
+# A *_data.c holds tables for its neighbours, so it is only wanted while one of
+# them is still in: with "accurate" superseding every optimized file, its tables
+# would otherwise be compiled in dead.
+ifeq ($(strip $(filter-out %_data.c,$(libm_OPT_SRC))),)
+libm_OPT_SRC :=
+endif
+libm_VARIANT_SRC := $(libm_ACC_SRC) $(libm_OPT_SRC)
+ifneq ($(strip $(libm_VARIANT_SRC)),)
+libm_CSRC := $(filter-out $(notdir $(libm_VARIANT_SRC)),$(libm_CSRC))
+subdirs += $(patsubst $(libm_DIR)/%,libm/%,$(sort $(dir $(libm_VARIANT_SRC))))
+endif
+
+# The variant files sit one directory down, so a quoted include no longer finds
+# math_private.h next to them.
+CFLAGS-libm += -I$(libm_DIR)
+
+libm_SRC := $(patsubst %.c,$(libm_DIR)/%.c,$(libm_CSRC)) $(libm_VARIANT_SRC)
 libm_OBJ := $(patsubst $(libm_DIR)/%.c,$(libm_OUT)/%.o,$(libm_SRC))
 
 ifeq ($(strip $(UCLIBC_HAS_LONG_DOUBLE_MATH)),y)

@@ -25,6 +25,8 @@
 #include "internal/time64_helpers.h"
 #endif
 
+#if defined(__NR_clock_nanosleep) || defined(__NR_clock_nanosleep_time64)
+
 /* We can simply use the syscall.  The CPU clocks are not supported
    with this function.  */
 int
@@ -39,41 +41,39 @@ clock_nanosleep (clockid_t clock_id, int flags, const struct timespec *req,
   if (clock_id == CLOCK_PROCESS_CPUTIME_ID)
     clock_id = MAKE_PROCESS_CPUCLOCK (0, CPUCLOCK_SCHED);
 
-  if (SINGLE_THREAD_P) {
 #if defined(__UCLIBC_USE_TIME64__) && defined(__NR_clock_nanosleep_time64)
-    struct __ts64_struct __req, __rem;
-    __req.tv_sec = req->tv_sec;
-    __req.tv_nsec = req->tv_nsec;
-    r = INTERNAL_SYSCALL (clock_nanosleep_time64, err, 4, clock_id, flags, &__req, &__rem);
-    if (rem) {
-      rem->tv_sec = (time_t) __rem.tv_sec;
-      rem->tv_nsec = __rem.tv_nsec;
-    }
+  struct __ts64_struct __rem;
+# define DO_SLEEP() \
+    INTERNAL_SYSCALL (clock_nanosleep_time64, err, 4, clock_id, flags, \
+		      TO_TS64_P (req), (rem ? &__rem : NULL))
 #else
-    r = INTERNAL_SYSCALL (clock_nanosleep, err, 4, clock_id, flags, req, rem);
+# define DO_SLEEP() \
+    INTERNAL_SYSCALL (clock_nanosleep, err, 4, clock_id, flags, req, rem)
 #endif
-  }
+
+  if (SINGLE_THREAD_P)
+    r = DO_SLEEP ();
   else
     {
 #ifdef __NEW_THREADS
       int oldstate = LIBC_CANCEL_ASYNC ();
-#if defined(__UCLIBC_USE_TIME64__) && defined(__NR_clock_nanosleep_time64)
-      struct __ts64_struct __req, __rem;
-      __req.tv_sec = req->tv_sec;
-      __req.tv_nsec = req->tv_nsec;
-      r = INTERNAL_SYSCALL (clock_nanosleep_time64, err, 4, clock_id, flags, &__req, &__rem);
-      if (rem) {
-        rem->tv_sec = (time_t) __rem.tv_sec;
-        rem->tv_nsec = __rem.tv_nsec;
-      }
-#else
-      r = INTERNAL_SYSCALL (clock_nanosleep, err, 4, clock_id, flags, req,
-			    rem);
-#endif
+      r = DO_SLEEP ();
       LIBC_CANCEL_RESET (oldstate);
 #endif
     }
 
+#if defined(__UCLIBC_USE_TIME64__) && defined(__NR_clock_nanosleep_time64)
+  /* The kernel writes the remainder only when interrupted.  */
+  if (rem && INTERNAL_SYSCALL_ERROR_P (r, err)
+      && INTERNAL_SYSCALL_ERRNO (r, err) == EINTR)
+    {
+      rem->tv_sec = (time_t) __rem.tv_sec;
+      rem->tv_nsec = __rem.tv_nsec;
+    }
+#endif
+
   return (INTERNAL_SYSCALL_ERROR_P (r, err)
 	  ? INTERNAL_SYSCALL_ERRNO (r, err) : 0);
 }
+
+#endif /* __NR_clock_nanosleep || __NR_clock_nanosleep_time64 */

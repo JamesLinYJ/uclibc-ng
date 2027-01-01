@@ -136,11 +136,11 @@ __dl_runtime_pltresolve(struct elf_resolve *tpnt, int reloc_entry)
 	return (unsigned long)new_addr;
 }
 
-void _dl_parse_lazy_relocation_information(struct dyn_elf *rpnt,
+int _dl_parse_lazy_relocation_information(struct dyn_elf *rpnt,
 	unsigned long rel_addr, unsigned long rel_size)
 {
 	/* Nothing to do */
-	return;
+	return 0;
 }
 
 int _dl_parse_relocation_information(struct dyn_elf *xpnt,
@@ -227,6 +227,10 @@ int _dl_parse_relocation_information(struct dyn_elf *xpnt,
 					symbol_addr = (unsigned long) _dl_find_hash(symname, scope,
 						tpnt, elf_machine_type_class(reloc_type), &sym_ref);
 					tls_tpnt = sym_ref.tpnt;
+					if (unlikely(!tls_tpnt && ELF_ST_BIND(symtab[symtab_index].st_info) != STB_WEAK)) {
+						_dl_dprintf(2, "%s: can't resolve symbol '%s' in lib '%s'.\n", _dl_progname, symname, tpnt->libname);
+						return 1;
+					}
 				}
 			    /* In case of a TLS reloc, tls_tpnt NULL means we have an 'anonymous'
 			       symbol.  This is the case for a static tls variable, so the lookup

@@ -15,18 +15,24 @@
 fork:
 	mov	__NR_fork, %g1
 	ta	0x6d
-	sub	%o1, 1, %o1
 	bcc,pt	%xcc, 1f
-	  and	%o0, %o1, %o0
-	sethi	%hi(errno), %g4
-	or	%g4, %lo(errno), %g4
-	st	%o0, [%g4]
+	 mov	%o7, %g1
+	/* errno may be thread-local and libc shared: have __syscall_error
+	   set it.  It returns -1 to our caller.  */
+	call	__syscall_error
+	 mov	%g1, %o7
+1:	sub	%o1, 1, %o1
 	retl
-	  mov	-1, %o0
-1:
-       	retl
-	  nop
+	 and	%o0, %o1, %o0
 
 .size fork, . - fork
 
+#ifndef __UCLIBC_HAS_THREADS__
+/* No threads: no descriptor to put right and no handler to skip.  */
+strong_alias(fork,_Fork)
+#endif
+/* With linuxthreads _Fork is in ptfork.c alone, where the child's
+   thread descriptor can be put right.  Not even a weak alias here: it
+   would satisfy the reference from this file, which comes first in
+   libc.a, and a static link would never pull ptfork.o in.  */
 libc_hidden_def(fork)

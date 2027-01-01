@@ -23,6 +23,8 @@
 #include "pthreadP.h"
 #include <ldsodefs.h>
 #include <atomic.h>
+#include <fork.h>
+#include <stdio.h>
 #include <resolv.h>
 #include <bits/kernel-features.h>
 
@@ -224,10 +226,6 @@ start_thread (void *arg)
 {
   struct pthread *pd = (struct pthread *) arg;
 
-#if defined __UCLIBC_HAS_RESOLVER_SUPPORT__
-  /* Initialize resolver state pointer.  */
-  __resp = &pd->res;
-#endif
 #ifdef __NR_set_robust_list
 # ifndef __ASSUME_SET_ROBUST_LIST
   if (__set_robust_list_avail >= 0)
@@ -369,15 +367,25 @@ start_thread (void *arg)
   char *sp = CURRENT_STACK_FRAME;
 #ifdef _STACK_GROWS_DOWN
   size_t freesize = (sp - (char *) pd->stackblock) & ~pagesize_m1;
-#else
-  size_t freesize = ((char *) pd->stackblock - sp) & ~pagesize_m1;
-#endif
   assert (freesize < pd->stackblock_size);
 
   /* madvise is not supported on MMU-less systems. */
-#ifdef  __ARCH_USE_MMU__
+# ifdef __ARCH_USE_MMU__
   if (freesize > PTHREAD_STACK_MIN)
     madvise (pd->stackblock, freesize - PTHREAD_STACK_MIN, MADV_DONTNEED);
+# endif
+#else
+  /* What is free lies above the stack pointer: from a page above
+     sp + PTHREAD_STACK_MIN up to the guard below the descriptor, as in
+     glibc's advise_stack_range.  */
+  uintptr_t freeblock = ((uintptr_t) sp + PTHREAD_STACK_MIN + pagesize_m1)
+			& ~pagesize_m1;
+  uintptr_t free_end = ((uintptr_t) pd - pd->guardsize) & ~pagesize_m1;
+
+# ifdef __ARCH_USE_MMU__
+  if (free_end > freeblock)
+    madvise ((void *) freeblock, free_end - freeblock, MADV_DONTNEED);
+# endif
 #endif
 
   /* If the thread is detached free the TCB.  */
@@ -420,6 +428,27 @@ static const struct pthread_attr default_attr =
   };
 
 
+#pragma weak _stdio_openlist
+#pragma weak _stdio_user_locking
+
+/* Turn on locking in stdio, once: for every open stream the program did
+   not set to FSETLOCKING_BYCALLER, and through _stdio_user_locking for
+   those opened later.  Until there is a second thread no stream needs
+   it.  The references are weak, for a program without stdio.  */
+static void
+stdio_locking_init (void)
+{
+  FILE *fp;
+
+  if (&_stdio_user_locking == NULL || _stdio_user_locking != 2)
+    return;
+  _stdio_user_locking = 0;
+  for (fp = _stdio_openlist; fp != NULL; fp = fp->__nextopen)
+    if (fp->__user_locking != 1)
+      fp->__user_locking = 0;
+}
+
+
 int
 pthread_create (
      pthread_t *newthread,
@@ -428,6 +457,26 @@ pthread_create (
      void *arg)
 {
   STACK_VARIABLES;
+
+  /* Once there can be a second thread, fork has stacks to reclaim,
+     dlopen has static TLS to set up in every thread and setuid has to
+     reach them all.  Only on the way to the first one: the first call
+     is by definition the single-threaded one, and whoever reads the
+     hooks runs in a thread that this call creates, so the clone orders
+     the writes.  Writing them again from a later call, next to a
+     reader, would be a data race even with the same value.  */
+  static int threads_coming;
+
+  if (!threads_coming)
+    {
+#ifdef __ARCH_USE_MMU__
+      __fork_reclaim = __reclaim_stacks;
+#endif
+      GL(dl_init_static_tls) = &__pthread_init_static_tls;
+      setxid_init ();
+      stdio_locking_init ();
+      threads_coming = 1;
+    }
 
   const struct pthread_attr *iattr = (struct pthread_attr *) attr;
   if (iattr == NULL)
@@ -572,5 +621,7 @@ PTHREAD_STATIC_FN_REQUIRE (pthread_getspecific)
 
 /* UCLIBC_MUTEX_xxx macros expects to have these as well */
 PTHREAD_STATIC_FN_REQUIRE (pthread_mutex_init)
-PTHREAD_STATIC_FN_REQUIRE (_pthread_cleanup_push_defer)
-PTHREAD_STATIC_FN_REQUIRE (_pthread_cleanup_pop_restore)
+/* The __ names: __uClibc_main.o already defines the _ ones as weak
+   dummies, which would satisfy the reference and keep the real ones out.  */
+PTHREAD_STATIC_FN_REQUIRE (__pthread_cleanup_push_defer)
+PTHREAD_STATIC_FN_REQUIRE (__pthread_cleanup_pop_restore)

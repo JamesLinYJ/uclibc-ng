@@ -111,6 +111,17 @@ else if ((dpnt->d_tag == DT_MIPS_RLD_MAP) && (dpnt->d_un.d_ptr)) \
      *(ElfW(Addr) *)(dpnt->d_un.d_ptr) =  (ElfW(Addr)) debug_addr; \
 } while (0)
 
+/* MIPS orders .dynsym for the GOT, so GNU hash comes as .MIPS.xhash: the
+   GNU table plus a translation from chain entry to dynsym index.  */
+#define ELF_MACHINE_GNU_HASH_TAG DT_MIPS_XHASH
+#define ELF_MACHINE_HASH_SYMIDX(tpnt, hasharr) \
+	((tpnt)->l_mips_xlat_zero[(hasharr) - (tpnt)->l_gnu_chain_zero])
+#define ELF_MACHINE_XHASH_SETUP(tpnt, hash32, symbias, dynamic_info) \
+do { \
+	(hash32) += (dynamic_info)[DT_MIPS_SYMTABNO_IDX] - (symbias); \
+	(tpnt)->l_mips_xlat_zero = (hash32) - (symbias); \
+} while (0)
+
 #define ARCH_SKIP_RELOC(type_class, sym) \
      ((sym)->st_shndx == SHN_UNDEF && !((sym)->st_other & STO_MIPS_PLT))
 
@@ -224,7 +235,8 @@ elf_machine_load_address (void)
 	     "        nop\n"
 	     "0:      " STRINGXP (PTR_SUBU) " %0, $31, %0\n"
 #else
-	     "0:      lapc $31, 0\n"
+	     "        " STRINGXP (PTR_LA) " %0, 0f\n"
+	     "0:      lapc $31, 0b\n"
 	     "        " STRINGXP (PTR_SUBU) " %0, $31, %0\n"
 #endif
 	     "        .set reorder\n"

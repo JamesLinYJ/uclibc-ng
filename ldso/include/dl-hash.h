@@ -91,6 +91,10 @@ struct elf_resolve {
   Elf32_Word l_gnu_bitmask_idxbits;
   Elf32_Word l_gnu_shift;
   const ElfW(Addr) *l_gnu_bitmask;
+# ifdef __mips__
+  /* .MIPS.xhash: dynsym index of each hash chain entry */
+  const Elf32_Word *l_mips_xlat_zero;
+# endif
 
   union
   {
@@ -134,7 +138,7 @@ struct elf_resolve {
   unsigned long data_words;
 #endif
 
-#if defined(__FRV_FDPIC__) || defined(__BFIN_FDPIC__) || defined(__FDPIC__)
+#if defined(__FRV_FDPIC__) || defined(__BFIN_FDPIC__) || defined(__SH_FDPIC__) || defined(__FDPIC__)
   /* Every loaded module holds a hashtable of function descriptors of
      functions defined in it, such that it's easy to release the
      memory when the module is dlclose()d.  */
@@ -154,6 +158,21 @@ struct elf_resolve {
 #define FINI_FUNCS_CALLED   0x000008
 #define DL_OPENED2	    0x000010
 #define DL_RESERVED	    0x000020
+#define DL_TLS_SLOTINFO	    0x000040	/* in the TLS slotinfo list */
+#define DL_NODELETE_HELD    0x000080	/* RTLD_NODELETE reference taken */
+#define DL_BY_NAME	    0x000100	/* found by a name without a path */
+
+#ifdef __LDSO_GNU_HASH_SUPPORT__
+/* Symbol index of the GNU hash chain entry at HASHARR */
+# ifndef ELF_MACHINE_HASH_SYMIDX
+#  define ELF_MACHINE_HASH_SYMIDX(tpnt, hasharr) \
+	((hasharr) - (tpnt)->l_gnu_chain_zero)
+# endif
+# ifndef ELF_MACHINE_XHASH_SETUP
+#  define ELF_MACHINE_XHASH_SETUP(tpnt, hash32, symbias, dynamic_info) \
+	do { } while (0)
+# endif
+#endif
 
 extern struct dyn_elf     * _dl_symbol_tables;
 extern struct elf_resolve * _dl_loaded_modules;
@@ -184,5 +203,7 @@ extern char * _dl_library_path;
 #define LD_WRONG_RELOCS 9
 #define LD_BAD_HANDLE 10
 #define LD_NO_SYMBOL 11
+#define LD_ERROR_STATIC_TLS 12
+#define LD_ERROR_UNLOADING 13
 
 #endif /* _DL_HASH_H */

@@ -15,9 +15,26 @@
 */
 
 #include "malloc.h"
+#include "internal/fork_hooks.h"
 
 
 __UCLIBC_MUTEX_INIT(__malloc_lock, PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP);
+#pragma weak __libc_dl_free
+
+#ifdef __UCLIBC_HAS_THREADS_NATIVE__
+/* For fork, see fork_hooks.h.  */
+static void malloc_fork(enum fork_hook_op op)
+{
+	if (op == FORK_HOOK_LOCK)
+		__UCLIBC_MUTEX_LOCK_CANCEL_UNSAFE(__malloc_lock);
+	else if (op == FORK_HOOK_UNLOCK)
+		__UCLIBC_MUTEX_UNLOCK_CANCEL_UNSAFE(__malloc_lock);
+	else
+		__UCLIBC_MUTEX_INIT_VAR(__malloc_lock);
+}
+void (*const __malloc_fork) (enum fork_hook_op) attribute_hidden
+	= malloc_fork;
+#endif
 
 /*
    There is exactly one instance of this struct in this malloc.
@@ -379,7 +396,7 @@ static void* __malloc_alloc(size_t nb, mstate av)
     if (have_fastchunks(av)) {
 	assert(in_smallbin_range(nb));
 	__malloc_consolidate(av);
-	return malloc(nb - MALLOC_ALIGN_MASK);
+	return libc_own_malloc(nb - MALLOC_ALIGN_MASK);
     }
 
 
@@ -709,7 +726,7 @@ static void* __malloc_alloc(size_t nb, mstate av)
 		    if (old_size >= MINSIZE) {
 			size_t tt = av->trim_threshold;
 			av->trim_threshold = (size_t)(-1);
-			free(chunk2mem(old_top));
+			libc_own_free(chunk2mem(old_top));
 			av->trim_threshold = tt;
 		    }
 		}
@@ -1164,3 +1181,4 @@ DONE:
 
 /* glibc compatibilty  */
 weak_alias(malloc, __libc_malloc)
+libc_dl_alias(malloc)

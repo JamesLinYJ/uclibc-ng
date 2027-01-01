@@ -23,6 +23,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <paths.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,14 +45,6 @@
 /*
  * This is a recursive-descent-style word expansion routine.
  */
-
-/* These variables are defined and initialized in the startup code.  */
-/*extern int __libc_argc;*/
-/*extern char **__libc_argv;*/
-
-/* FIXME!!!! */
-int attribute_hidden __libc_argc;
-char attribute_hidden **__libc_argv;
 
 /* Some forward declarations */
 static int parse_dollars(char **word, size_t * word_length,
@@ -138,17 +131,30 @@ static char *w_addstr(char *buffer, size_t * actlen, size_t * maxlen,
 	return w_addmem(buffer, actlen, maxlen, str, len);
 }
 
+/* Add the value of an expansion.  Nothing to add is not an error, though
+ * the word may still be NULL then.  */
+static int w_addvalue(char **word, size_t * actlen, size_t * maxlen,
+					  const char *value)
+{
+	if (*value == '\0')
+		return 0;
+
+	*word = w_addstr(*word, actlen, maxlen, value);
+	return *word ? 0 : WRDE_NOSPACE;
+}
+
 /* Add a word to the wordlist */
 static int w_addword(wordexp_t * pwordexp, char *word)
 {
 	size_t num_p;
 	char **new_wordv;
+	char *allocated = NULL;
 
 	/* Internally, NULL acts like "".  Convert NULLs to "" before
 	 * the caller sees them.
 	 */
 	if (word == NULL) {
-		word = strdup("");
+		word = allocated = strdup("");
 		if (word == NULL)
 			goto no_space;
 	}
@@ -161,6 +167,8 @@ static int w_addword(wordexp_t * pwordexp, char *word)
 		pwordexp->we_wordv[pwordexp->we_offs + pwordexp->we_wordc] = NULL;
 		return 0;
 	}
+
+	free(allocated);
 
   no_space:
 	return WRDE_NOSPACE;
@@ -272,7 +280,7 @@ parse_tilde(char **word, size_t * word_length, size_t * max_length,
 		/* Tilde appears on its own */
 		uid_t uid;
 		struct passwd pwd, *tpwd;
-		int buflen = 1000;
+		int buflen = MAX(1000, __UCLIBC_PWD_BUFFER_SIZE__);
 		char *home;
 		char *buffer;
 		int result;
@@ -282,26 +290,16 @@ parse_tilde(char **word, size_t * word_length, size_t * max_length,
 		   HOME is unset. */
 
 		home = getenv("HOME");
-		if (home != NULL) {
-			*word = w_addstr(*word, word_length, max_length, home);
-			if (*word == NULL)
-				return WRDE_NOSPACE;
-		} else {
+		if (home != NULL)
+			return w_addvalue(word, word_length, max_length, home);
+		else {
 			uid = getuid();
 			buffer = alloca(buflen);
 
-			while ((result = getpwuid_r(uid, &pwd, buffer, buflen, &tpwd))
-					!= 0 && errno == ERANGE)
-			{
-				buflen += 1000;
-				buffer = alloca(buflen);
-			}
-
-			if (result == 0 && tpwd != NULL && pwd.pw_dir != NULL) {
-				*word = w_addstr(*word, word_length, max_length, pwd.pw_dir);
-				if (*word == NULL)
-					return WRDE_NOSPACE;
-			} else {
+			result = getpwuid_r(uid, &pwd, buffer, buflen, &tpwd);
+			if (result == 0 && tpwd != NULL && pwd.pw_dir != NULL)
+				return w_addvalue(word, word_length, max_length, pwd.pw_dir);
+			else {
 				*word = w_addchar(*word, word_length, max_length, '~');
 				if (*word == NULL)
 					return WRDE_NOSPACE;
@@ -311,24 +309,25 @@ parse_tilde(char **word, size_t * word_length, size_t * max_length,
 		/* Look up user name in database to get home directory */
 		char *user = strndup(&words[1 + *offset], i - (1 + *offset));
 		struct passwd pwd, *tpwd;
-		int buflen = 1000;
+		int buflen = MAX(1000, __UCLIBC_PWD_BUFFER_SIZE__);
 		char *buffer = alloca(buflen);
 		int result;
 
-		while ((result = getpwnam_r(user, &pwd, buffer, buflen, &tpwd)) != 0
-			   && errno == ERANGE) {
-			buflen += 1000;
-			buffer = alloca(buflen);
-		}
+		if (user == NULL)
+			return WRDE_NOSPACE;
 
-		if (result == 0 && tpwd != NULL && pwd.pw_dir)
-			*word = w_addstr(*word, word_length, max_length, pwd.pw_dir);
-		else {
+		result = getpwnam_r(user, &pwd, buffer, buflen, &tpwd);
+		if (result == 0 && tpwd != NULL && pwd.pw_dir) {
+			free(user);
+			*offset = i - 1;
+			return w_addvalue(word, word_length, max_length, pwd.pw_dir);
+		} else {
 			/* (invalid login name) */
 			*word = w_addchar(*word, word_length, max_length, '~');
 			if (*word != NULL)
 				*word = w_addstr(*word, word_length, max_length, user);
 		}
+		free(user);
 
 		*offset = i - 1;
 	}
@@ -378,6 +377,7 @@ do_parse_glob(const char *glob_word, char **word, size_t * word_length,
 		char *matching_word = strdup(globbuf.gl_pathv[match]);
 
 		if (matching_word == NULL || w_addword(pwordexp, matching_word)) {
+			free(matching_word);
 			globfree(&globbuf);
 			return WRDE_NOSPACE;
 		}
@@ -459,6 +459,8 @@ parse_glob(char **word, size_t * word_length, size_t * max_length,
 
 	/* Glob the words */
 	error = w_addword(&glob_list, *word);
+	if (error)
+		free(*word);
 	*word = w_newword(word_length, max_length);
 	for (i = 0; error == 0 && i < glob_list.we_wordc; i++)
 		error = do_parse_glob(glob_list.we_wordv[i], word, word_length,
@@ -500,15 +502,16 @@ static char *_itoa(unsigned long long int value, char *buf)
 /* Functions to evaluate an arithmetic expression */
 static int eval_expr_val(char **expr, long int *result)
 {
-	int sgn = +1;
 	char *digit;
+	int negative = 0;
 
-	/* Skip white space */
-	for (digit = *expr; digit && *digit && isspace(*digit); ++digit);
+	/* Skip white space, and signs that strtol would not take */
+	for (digit = *expr; isspace(*digit)
+		 || ((*digit == '-' || *digit == '+') && !isdigit(digit[1])); ++digit)
+		if (*digit == '-')
+			negative = !negative;
 
-	switch (*digit) {
-	case '(':
-
+	if (*digit == '(') {
 		/* Scan for closing paren */
 		for (++digit; **expr && **expr != ')'; ++(*expr));
 
@@ -520,29 +523,15 @@ static int eval_expr_val(char **expr, long int *result)
 
 		if (eval_expr(digit, result))
 			return WRDE_SYNTAX;
-
-		return 0;
-
-	case '+':					/* Positive value */
-		++digit;
-		break;
-
-	case '-':					/* Negative value */
-		++digit;
-		sgn = -1;
-		break;
-
-	default:
-		if (!isdigit(*digit))
+	} else {
+		/* POSIX wants decimal, octal and hexadecimal constants.  */
+		*result = strtol(digit, expr, 0);
+		if (digit == *expr)
 			return WRDE_SYNTAX;
 	}
 
-	*result = 0;
-	for (; *digit && isdigit(*digit); ++digit)
-		*result = (*result * 10) + (*digit - '0');
-
-	*expr = digit;
-	*result *= sgn;
+	if (negative)
+		*result = -(unsigned long int) *result;
 	return 0;
 }
 
@@ -567,6 +556,10 @@ static int eval_expr_multdiv(char **expr, long int *result)
 		} else if (**expr == '/') {
 			++(*expr);
 			if (eval_expr_val(expr, &arg) != 0)
+				return WRDE_SYNTAX;
+
+			/* Division by zero or integer overflow.  */
+			if (arg == 0 || (arg == -1 && *result == LONG_MIN))
 				return WRDE_SYNTAX;
 
 			*result /= arg;
@@ -601,8 +594,9 @@ static int eval_expr(char *expr, long int *result)
 				return WRDE_SYNTAX;
 
 			*result -= arg;
-		} else
-			break;
+		} else if (*expr != '\0')
+			/* Not all of it is an expression */
+			return WRDE_SYNTAX;
 	}
 
 	return 0;
@@ -663,9 +657,8 @@ parse_arith(char **word, size_t * word_length, size_t * max_length,
 
 		case ')':
 			if (--paren_depth == 0) {
-				char result[21];	/* 21 = ceil(log10(2^64)) + 1 */
+				char result[21];	/* sign, 19 digits, null */
 				long int numresult = 0;
-				long long int convertme;
 
 				if (bracket || words[1 + *offset] != ')') {
 					free(expr);
@@ -675,24 +668,13 @@ parse_arith(char **word, size_t * word_length, size_t * max_length,
 				++(*offset);
 
 				/* Go - evaluate. */
-				if (*expr && eval_expr(expr, &numresult) != 0) {
+				if (expr && eval_expr(expr, &numresult) != 0) {
 					free(expr);
 					return WRDE_SYNTAX;
 				}
 
-				if (numresult < 0) {
-					convertme = -numresult;
-					*word = w_addchar(*word, word_length, max_length, '-');
-					if (!*word) {
-						free(expr);
-						return WRDE_NOSPACE;
-					}
-				} else
-					convertme = numresult;
-
-				result[20] = '\0';
-				*word = w_addstr(*word, word_length, max_length,
-								 _itoa(convertme, result));
+				sprintf(result, "%ld", numresult);
+				*word = w_addstr(*word, word_length, max_length, result);
 				free(expr);
 				return *word ? 0 : WRDE_NOSPACE;
 			}
@@ -706,18 +688,17 @@ parse_arith(char **word, size_t * word_length, size_t * max_length,
 
 		case ']':
 			if (bracket && paren_depth == 1) {
-				char result[21];	/* 21 = ceil(log10(2^64)) + 1 */
+				char result[21];	/* sign, 19 digits, null */
 				long int numresult = 0;
 
 				/* Go - evaluate. */
-				if (*expr && eval_expr(expr, &numresult) != 0) {
+				if (expr && eval_expr(expr, &numresult) != 0) {
 					free(expr);
 					return WRDE_SYNTAX;
 				}
 
-				result[20] = '\0';
-				*word = w_addstr(*word, word_length, max_length,
-								 _itoa(numresult, result));
+				sprintf(result, "%ld", numresult);
+				*word = w_addstr(*word, word_length, max_length, result);
 				free(expr);
 				return *word ? 0 : WRDE_NOSPACE;
 			}
@@ -748,9 +729,30 @@ parse_arith(char **word, size_t * word_length, size_t * max_length,
 	return WRDE_SYNTAX;
 }
 
+/* The environment for the subshell: without IFS, to make sure it doesn't
+ * field-split on our behalf.  Made before the fork, the child may share our
+ * memory.  */
+static char **
+env_without_ifs(void)
+{
+	size_t i, n = 0, max = 0;
+	char **env;
+
+	while (__environ && __environ[max])
+		++max;
+	env = malloc((max + 1) * sizeof(char *));
+	if (env == NULL)
+		return NULL;
+	for (i = 0; i < max && __environ[i]; ++i)
+		if (strncmp(__environ[i], "IFS=", 4) != 0)
+			env[n++] = __environ[i];
+	env[n] = NULL;
+	return env;
+}
+
 /* Function called by child process in exec_comm() */
 static void attribute_noreturn
-exec_comm_child(char *comm, int *fildes, int showerr, int noexec)
+exec_comm_child(char *comm, int *fildes, int showerr, int noexec, char **env)
 {
 	int fd;
 	const char *args[4] = { _PATH_BSHELL, "-c", comm, NULL };
@@ -781,15 +783,12 @@ exec_comm_child(char *comm, int *fildes, int showerr, int noexec)
 		}
 	}
 
-	/* Make sure the subshell doesn't field-split on our behalf. */
-	unsetenv("IFS");
-
 	if (fildes[0] != 1)
 		close(fildes[0]);
-	execve(_PATH_BSHELL, (char *const *) args, __environ);
+	execve(_PATH_BSHELL, (char *const *) args, env);
 
 	/* Bad.  What now?  */
-	abort();
+	_exit(127);
 }
 
 /* Function to execute a command and retrieve the results */
@@ -806,30 +805,40 @@ exec_comm(char *comm, char **word, size_t * word_length,
 	int status = 0;
 	size_t maxnewlines = 0;
 	char *buffer;
+	char **env;
 	pid_t pid;
+
+	/* Do nothing if command substitution should not succeed.  */
+	if (flags & WRDE_NOCMD)
+		return WRDE_CMDSUB;
 
 	/* Don't fork() unless necessary */
 	if (!comm || !*comm)
 		return 0;
+
+	env = env_without_ifs();
+	if (env == NULL)
+		return WRDE_NOSPACE;
+
 #if defined O_CLOEXEC && defined __UCLIBC_LINUX_SPECIFIC__ && defined __ASSUME_PIPE2
 	if (pipe2(fildes, O_CLOEXEC) < 0)
 		/* Bad */
-		return WRDE_NOSPACE;
+		goto no_pipe;
 #else
 	if (pipe(fildes) < 0)
 		/* Bad */
-		return WRDE_NOSPACE;
+		goto no_pipe;
 #endif
 
 	if ((pid = fork()) < 0) {
 		/* Bad */
 		close(fildes[0]);
 		close(fildes[1]);
-		return WRDE_NOSPACE;
+		goto no_pipe;
 	}
 
 	if (pid == 0)
-		exec_comm_child(comm, fildes, (flags & WRDE_SHOWERR), 0);
+		exec_comm_child(comm, fildes, (flags & WRDE_SHOWERR), 0, env);
 
 	/* Parent */
 
@@ -840,10 +849,15 @@ exec_comm(char *comm, char **word, size_t * word_length,
 		/* Quoted - no field splitting */
 	{
 		while (1) {
-			if ((buflen = read(fildes[0], buffer, bufsize)) < 1) {
-				if (waitpid(pid, &status, WNOHANG) == 0)
+			if ((buflen = TEMP_FAILURE_RETRY(read(fildes[0], buffer,
+									bufsize))) < 1) {
+				/* End of file: the command closed its stdout, so
+				 * wait for it rather than poll. */
+				if (TEMP_FAILURE_RETRY(waitpid(pid, &status,
+								buflen == 0 ? 0 : WNOHANG)) == 0)
 					continue;
-				if ((buflen = read(fildes[0], buffer, bufsize)) < 1)
+				if ((buflen = TEMP_FAILURE_RETRY(read(fildes[0], buffer,
+										bufsize))) < 1)
 					break;
 			}
 
@@ -866,10 +880,15 @@ exec_comm(char *comm, char **word, size_t * word_length,
 		 */
 
 		while (1) {
-			if ((buflen = read(fildes[0], buffer, bufsize)) < 1) {
-				if (waitpid(pid, &status, WNOHANG) == 0)
+			if ((buflen = TEMP_FAILURE_RETRY(read(fildes[0], buffer,
+									bufsize))) < 1) {
+				/* End of file: the command closed its stdout, so
+				 * wait for it rather than poll. */
+				if (TEMP_FAILURE_RETRY(waitpid(pid, &status,
+								buflen == 0 ? 0 : WNOHANG)) == 0)
 					continue;
-				if ((buflen = read(fildes[0], buffer, bufsize)) < 1)
+				if ((buflen = TEMP_FAILURE_RETRY(read(fildes[0], buffer,
+										bufsize))) < 1)
 					break;
 			}
 
@@ -976,24 +995,29 @@ exec_comm(char *comm, char **word, size_t * word_length,
 	if (buflen < 1 && status != 0) {
 		if ((pid = fork()) < 0) {
 			/* Bad */
-			return WRDE_NOSPACE;
+			goto no_pipe;
 		}
 
 		if (pid == 0) {
 			fildes[0] = fildes[1] = -1;
-			exec_comm_child(comm, fildes, 0, 1);
+			exec_comm_child(comm, fildes, 0, 1, env);
 		}
 
-		if (waitpid(pid, &status, 0) == pid && status != 0)
+		if (TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) == pid && status != 0) {
+			free(env);
 			return WRDE_SYNTAX;
+		}
 	}
 
+	free(env);
 	return 0;
 
   no_space:
 	kill(pid, SIGKILL);
-	waitpid(pid, NULL, 0);
+	TEMP_FAILURE_RETRY(waitpid(pid, NULL, 0));
 	close(fildes[0]);
+  no_pipe:
+	free(env);
 	return WRDE_NOSPACE;
 }
 
@@ -1094,7 +1118,6 @@ parse_backtick(char **word, size_t * word_length, size_t * max_length,
 				break;
 			}
 
-			++(*offset);
 			error = parse_backslash(&comm, &comm_length, &comm_maxlen, words,
 								offset);
 
@@ -1191,7 +1214,7 @@ parse_param(char **word, size_t * word_length, size_t * max_length,
 				goto envsubst;
 		}
 		while (isdigit(words[++*offset]));
-	} else if (strchr("*@$", words[*offset]) != NULL) {
+	} else if (words[*offset] != '\0' && strchr("*@$", words[*offset]) != NULL) {
 		/* Special parameter. */
 		special = 1;
 		env = w_addchar(env, &env_length, &env_maxlen, words[*offset]);
@@ -1227,7 +1250,8 @@ parse_param(char **word, size_t * word_length, size_t * max_length,
 			break;
 
 		case ':':
-			if (strchr("-=?+", words[1 + *offset]) == NULL)
+			if (words[1 + *offset] == '\0'
+				|| strchr("-=?+", words[1 + *offset]) == NULL)
 				goto syntax;
 
 			colon_seen = 1;
@@ -1311,9 +1335,9 @@ parse_param(char **word, size_t * word_length, size_t * max_length,
 
 	if (env == NULL) {
 		if (seen_hash) {
-			/* $# expands to the number of positional parameters */
-			buffer[20] = '\0';
-			value = _itoa(__libc_argc - 1, buffer);
+			/* $# expands to the number of positional parameters.
+			 * The library does not keep argv, so there are none. */
+			value = strcpy(buffer, "0");
 			seen_hash = 0;
 		} else {
 			/* Just $ on its own */
@@ -1323,85 +1347,18 @@ parse_param(char **word, size_t * word_length, size_t * max_length,
 		}
 	}
 	/* Is it a numeric parameter? */
-	else if (isdigit(env[0])) {
-		int n = atoi(env);
-
-		if (n >= __libc_argc)
-			/* Substitute NULL. */
-			value = NULL;
-		else
-			/* Replace with appropriate positional parameter. */
-			value = __libc_argv[n];
-	}
+	else if (isdigit(env[0]))
+		value = NULL;
 	/* Is it a special parameter? */
 	else if (special) {
 		/* Is it `$$'? */
-		if (*env == '$') {
-			buffer[20] = '\0';
+		if (*env == '$')
 			value = _itoa(getpid(), buffer);
-		}
-		/* Is it `${#*}' or `${#@}'? */
-		else if ((*env == '*' || *env == '@') && seen_hash) {
-			buffer[20] = '\0';
-			value = _itoa(__libc_argc > 0 ? __libc_argc - 1 : 0,
-							   buffer);
-			*word = w_addstr(*word, word_length, max_length, value);
-			free(env);
-			free(pattern);
-			return *word ? 0 : WRDE_NOSPACE;
-		}
-		/* Is it `$*' or `$@' (unquoted) ? */
-		else if (*env == '*' || (*env == '@' && !quoted)) {
-			size_t plist_len = 0;
-			int p;
-			char *end;
-
-			/* Build up value parameter by parameter (copy them) */
-			for (p = 1; __libc_argv[p]; ++p)
-				plist_len += strlen(__libc_argv[p]) + 1;	/* for space */
-			value = malloc(plist_len);
-			if (value == NULL)
-				goto no_space;
-			end = value;
-			*end = 0;
-			for (p = 1; __libc_argv[p]; ++p) {
-				if (p > 1)
-					*end++ = ' ';
-				end = stpcpy(end, __libc_argv[p]);
-			}
-
-			free_value = 1;
-		} else {
-			/* Must be a quoted `$@' */
-			assert(*env == '@' && quoted);
-
-			/* Each parameter is a separate word ("$@") */
-			if (__libc_argc == 2)
-				value = __libc_argv[1];
-			else if (__libc_argc > 2) {
-				int p;
-
-				/* Append first parameter to current word. */
-				value = w_addstr(*word, word_length, max_length,
-								 __libc_argv[1]);
-				if (value == NULL || w_addword(pwordexp, value))
-					goto no_space;
-
-				for (p = 2; __libc_argv[p + 1]; p++) {
-					char *newword = strdup(__libc_argv[p]);
-
-					if (newword == NULL || w_addword(pwordexp, newword))
-						goto no_space;
-				}
-
-				/* Start a new word with the last parameter. */
-				*word = w_newword(word_length, max_length);
-				value = __libc_argv[p];
-			} else {
-				free(env);
-				free(pattern);
-				return 0;
-			}
+		else {
+			/* `$*' or `$@': set, but empty.  Not a string constant,
+			 * the pattern actions below write to it. */
+			buffer[0] = '\0';
+			value = buffer;
 		}
 	} else
 		value = getenv(env);
@@ -1680,12 +1637,9 @@ parse_param(char **word, size_t * word_length, size_t * max_length,
 			if (!colon_seen && value)
 				/* Substitute NULL */
 				;
-			else if (*pattern)
-				fprintf(stderr, "%s: %s\n", env, pattern);
-			else {
-				fprintf(stderr, "%s: parameter null or not set\n", env);
-				error = WRDE_BADVAL;
-			}
+			else
+				fprintf(stderr, "%s: %s\n", env, pattern && *pattern
+						? pattern : "parameter null or not set");
 
 			if (free_value)
 				free(value);
@@ -1745,6 +1699,9 @@ parse_param(char **word, size_t * word_length, size_t * max_length,
 			if (free_value)
 				free(value);
 
+			if (special)
+				goto syntax;
+
 			value = pattern ? strdup(pattern) : pattern;
 			free_value = 1;
 
@@ -1771,10 +1728,8 @@ parse_param(char **word, size_t * word_length, size_t * max_length,
 		*word = w_addstr(*word, word_length, max_length,
 						 _itoa(value ? strlen(value) : 0,
 									param_length));
-		if (free_value) {
-			assert(value != NULL);
+		if (free_value)
 			free(value);
-		}
 
 		return *word ? 0 : WRDE_NOSPACE;
 	}
@@ -1784,11 +1739,11 @@ parse_param(char **word, size_t * word_length, size_t * max_length,
 
 	if (quoted || !pwordexp) {
 		/* Quoted - no field split */
-		*word = w_addstr(*word, word_length, max_length, value);
+		error = w_addvalue(word, word_length, max_length, value);
 		if (free_value)
 			free(value);
 
-		return *word ? 0 : WRDE_NOSPACE;
+		return error;
 	} else {
 		/* Need to field-split */
 		char *value_copy = strdup(value);	/* Don't modify value */
@@ -2046,7 +2001,9 @@ int wordexp(const char *words, wordexp_t * we, int flags)
 	if (flags & WRDE_REUSE) {
 		/* Minimal implementation of WRDE_REUSE for now */
 		wordfree(we);
+		old_word.we_wordc = 0;
 		old_word.we_wordv = NULL;
+		flags &= ~WRDE_APPEND;
 	}
 
 	if ((flags & WRDE_APPEND) == 0) {
@@ -2232,7 +2189,10 @@ int wordexp(const char *words, wordexp_t * we, int flags)
 		return 0;
 
 	/* There was no field separator at the end */
-	return w_addword(we, word);
+	error = w_addword(we, word);
+	if (error)
+		free(word);
+	return error;
 
   do_error:
 	/* Error:
@@ -2245,9 +2205,18 @@ int wordexp(const char *words, wordexp_t * we, int flags)
 	if (error == WRDE_NOSPACE)
 		return WRDE_NOSPACE;
 
-	if ((flags & WRDE_APPEND) == 0)
-		wordfree(we);
+	if (flags & WRDE_APPEND) {
+		/* The list may have moved, so only drop what was added.  */
+		while (we->we_wordc > old_word.we_wordc) {
+			char **last = &we->we_wordv[we->we_offs + --we->we_wordc];
 
+			free(*last);
+			*last = NULL;
+		}
+		return error;
+	}
+
+	wordfree(we);
 	*we = old_word;
 	return error;
 }

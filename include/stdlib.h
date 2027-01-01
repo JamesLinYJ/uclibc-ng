@@ -23,6 +23,10 @@
 
 #include <features.h>
 
+#ifdef __USE_ISOC23
+# define __STDC_VERSION_STDLIB_H__	202311L
+#endif
+
 /* Get size_t, wchar_t and NULL from <stddef.h>.  */
 #define		__need_size_t
 #ifndef __need_malloc_and_calloc
@@ -570,6 +574,15 @@ extern void _Exit (int __status) __THROW __attribute__ ((__noreturn__));
 __END_NAMESPACE_C99
 #endif
 
+#ifdef __USE_ISOC11
+/* Register a function to be called by `quick_exit'.  */
+extern int at_quick_exit (void (*__func) (void)) __THROW __nonnull ((1));
+
+/* Call the functions registered with `at_quick_exit' in reverse order,
+   then `_Exit' with STATUS; no `atexit' handlers, no stdio flush.  */
+extern void quick_exit (int __status) __THROW __attribute__ ((__noreturn__));
+#endif
+
 
 __BEGIN_NAMESPACE_STD
 /* Return the value of envariable NAME, or NULL if it doesn't exist.  */
@@ -688,7 +701,7 @@ extern int mkstemps64 (char *__template, int __suffixlen) __nonnull ((1)) __wur;
 extern char *mkdtemp (char *__template) __THROW __nonnull ((1)) __wur;
 #endif
 
-#ifdef __USE_GNU
+#if defined __USE_GNU || defined __USE_XOPEN2K24
 /* Generate a unique temporary file name from TEMPLATE similar to
    mkstemp.  But allow the caller to pass additional flags which are
    used in the open call to create the file..
@@ -769,7 +782,7 @@ typedef int (*__compar_fn_t) (const void *, const void *);
 typedef __compar_fn_t comparison_fn_t;
 # endif
 #endif
-#ifdef __USE_GNU
+#if defined __USE_GNU || defined __USE_XOPEN2K24
 typedef int (*__compar_d_fn_t) (const void *, const void *, void *);
 #endif
 
@@ -785,7 +798,7 @@ extern void *bsearch (const void *__key, const void *__base,
 extern void qsort (void *__base, size_t __nmemb, size_t __size,
 		   __compar_fn_t __compar) __nonnull ((1, 4));
 libc_hidden_proto(qsort)
-#ifdef __USE_GNU
+#if defined __USE_GNU || defined __USE_XOPEN2K24
 extern void qsort_r (void *__base, size_t __nmemb, size_t __size,
 		   __compar_d_fn_t __compar, void *__arg)
   __nonnull ((1, 4));
@@ -964,7 +977,7 @@ extern char *ptsname (int __fd) __THROW __wur;
 #endif /* __UCLIBC_HAS_PTY__ */
 #endif
 
-#ifdef __USE_GNU
+#if defined __USE_GNU || defined __USE_XOPEN2K24
 # if defined __UCLIBC_HAS_PTY__
 /* Store at most BUFLEN characters of the pathname of the slave pseudo
    terminal associated with the master FD is open on in BUF.
@@ -973,6 +986,8 @@ extern int ptsname_r (int __fd, char *__buf, size_t __buflen)
      __THROW __nonnull ((2));
 libc_hidden_proto(ptsname_r)
 # endif
+#endif
+#ifdef __USE_GNU
 # if defined __UCLIBC_HAS_GETPT__
 /* Open a master pseudo terminal and return its file descriptor.  */
 extern int getpt (void);
@@ -985,12 +1000,12 @@ extern int getpt (void);
    three, but may be less than NELEM), or -1 if an error occurred.  */
 extern int getloadavg (double __loadavg[], int __nelem)
      __THROW __nonnull ((1));
-
-/* reallocarray() only provided by the malloc-standard implementation */
-#if defined(__MALLOC_STANDARD__)
-extern void *reallocarray (void *__ptr, size_t __m, size_t __n);
 #endif
 
+#if defined __USE_MISC || defined __USE_XOPEN2K24
+/* Resize the block at PTR to M elements of N bytes, failing on overflow.  */
+extern void *reallocarray (void *__ptr, size_t __m, size_t __n)
+     __THROW __wur;
 #endif
 
 #ifdef _LIBC
@@ -998,6 +1013,44 @@ extern int __drand48_iterate (unsigned short int xsubi[3], struct drand48_data *
 
 /* Global state for non-reentrant functions.  */
 extern struct drand48_data __libc_drand48_data attribute_hidden;
+#endif
+
+#ifdef __USE_ISOC23
+/* C23 has these in <stdlib.h> as well as in <threads.h>.  */
+# ifndef __once_flag_defined
+#  define __once_flag_defined 1
+typedef struct
+{
+  int __data;
+} __attribute__ ((__aligned__ (4))) once_flag;
+#  define ONCE_FLAG_INIT { 0 }
+# endif
+
+/* Call FUNC exactly once, even if invoked from several threads.  All
+   calls must use the same FLAG.  */
+extern void call_once (once_flag *__flag, void (*__func) (void));
+
+/* Free memory obtained with the given SIZE (and ALIGNMENT).  */
+extern void free_sized (void *__ptr, size_t __size) __THROW;
+extern void free_aligned_sized (void *__ptr, size_t __alignment,
+				size_t __size) __THROW;
+
+/* The alignment of P: the largest power of two dividing its address.  */
+extern size_t memalignment (const void *__p) __THROW;
+
+# ifdef __UCLIBC_HAS_FLOATS__
+/* Write FP to S like snprintf with FORMAT, which may only be
+   "%[.precision]" followed by one of aAeEfFgG.  */
+extern int strfromd (char *__restrict __s, size_t __n,
+		     const char *__restrict __format, double __fp)
+     __THROW __nonnull ((3));
+extern int strfromf (char *__restrict __s, size_t __n,
+		     const char *__restrict __format, float __fp)
+     __THROW __nonnull ((3));
+extern int strfroml (char *__restrict __s, size_t __n,
+		     const char *__restrict __format, long double __fp)
+     __THROW __nonnull ((3));
+# endif
 #endif
 
 #endif /* don't just need malloc and calloc */

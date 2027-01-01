@@ -87,9 +87,9 @@ _start:
 	or	%o4, %lo(_fini), %o4
 #ifdef __PIC__
 	/* Need a little more magic when building PIC to get addr of main */
-	LD	[%l7 + %o0], %o0
-	LD	[%l7 + %o3], %o3
-	LD	[%l7 + %o4], %o4
+	ldx	[%l7 + %o0], %o0
+	ldx	[%l7 + %o3], %o3
+	ldx	[%l7 + %o4], %o4
 #endif
 
 	/* When starting a binary via the dynamic linker, %g1 contains the
@@ -97,6 +97,11 @@ _start:
 	 * registered with atexit().  If we are statically linked, this will
 	 * be NULL.  */
 	mov	%g1, %o5
+
+	/* stack_end, the seventh argument, goes on the stack -- into the
+	 * slot argc came in, which has been read already.  */
+	add	%sp, STACK_BIAS, %g1
+	stx	%g1, [%sp+STACK_BIAS+22*8]
 
 	/* Let libc do the rest of the initialization, and call main.  */
 	call __uClibc_main

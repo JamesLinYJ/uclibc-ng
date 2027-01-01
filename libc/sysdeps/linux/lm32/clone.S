@@ -14,6 +14,11 @@ clone:
 	be	r1, r0, 2f
 	be	r2, r0, 2f
 
+	/* the child gets all registers but r1 back: keep fn in r9 */
+	mv	r9, r1
+	/* ptid is in r5 already; the kernel takes ctid in r6, as r7
+	   carries its pt_regs pointer */
+	mv	r6, r7
 	mvi	r8, __NR_clone
 	scall
 
@@ -26,9 +31,12 @@ clone:
 
 __thread_start:
 	mvi	fp, 0
-	call	r2
+	mv	r1, r4
+	call	r9
 
-	calli HIDDEN_JUMPTARGET(_exit)
+	/* exit, not _exit, which is exit_group and ends the whole group */
+	mvi	r8, __NR_exit
+	scall
 
     /* Stop the unstoppable.  */
 9:

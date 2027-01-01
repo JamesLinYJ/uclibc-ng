@@ -78,36 +78,56 @@ typedef float __fpmax_t;
 #endif /* DECIMAL_DIG */
 
 #if defined _LIBC && defined IS_IN_libc
-extern __fpmax_t __strtofpmax(const char *str, char **endptr, int exp_adjust) attribute_hidden;
+/* prec: the type the result is rounded for, 0 float, 1 double, 2 __fpmax_t. */
+extern __fpmax_t __strtofpmax(const char *str, char **endptr, int exp_adjust,
+							  int prec) attribute_hidden;
 
 #ifdef __UCLIBC_HAS_XLOCALE__
 extern __fpmax_t __strtofpmax_l(const char *str, char **endptr, int exp_adjust,
-								__locale_t locale_arg) attribute_hidden;
+								int prec, __locale_t locale_arg) attribute_hidden;
 #endif
 
 #ifdef __UCLIBC_HAS_WCHAR__
 extern __fpmax_t __wcstofpmax(const wchar_t *wcs, wchar_t **endptr,
-							  int exp_adjust) attribute_hidden;
+							  int exp_adjust, int prec) attribute_hidden;
 
 #ifdef __UCLIBC_HAS_XLOCALE__
 extern __fpmax_t __wcstofpmax_l(const wchar_t *wcs, wchar_t **endptr,
-								int exp_adjust, __locale_t locale_arg) attribute_hidden;
+								int exp_adjust, int prec, __locale_t locale_arg) attribute_hidden;
 #endif
 #endif /* __UCLIBC_HAS_WCHAR__ */
 #endif /* _LIBC */
 
-/* The following checks in an __fpmax_t is either 0 or +/- infinity.
- *
- * WARNING!!!   WARNING!!!   WARNING!!!   WARNING!!!   WARNING!!!   WARNING!!!
- *
- * This only works if __fpmax_t is the actual maximal floating point type used
- * in intermediate calculations.  Otherwise, excess precision in the
- * intermediate values can cause the test to fail.
- *
- * WARNING!!!   WARNING!!!   WARNING!!!   WARNING!!!   WARNING!!!   WARNING!!!
- */
+/* Is an __fpmax_t 0 or +/- infinity?  Classified, not computed. */
 
-#define __FPMAX_ZERO_OR_INF_CHECK(x)  ((x) == ((x)/4) )
+#if FPMAX_TYPE == 3 && defined __m68k__ && !defined __HAVE_68881__ \
+	&& LDBL_MANT_DIG == 64
+/* m68k without an FPU: gcc tests isinf as !(|x| <= LDBL_MAX), and
+   libgcc's XFmode comparisons convert to double, where LDBL_MAX is
+   already infinite -- so infinity was never seen and printf("%g", inf)
+   looped.  Read the 96-bit format instead: 15-bit exponent, 16 bits of
+   padding, 64-bit mantissa whose explicit integer bit m68k ignores.  */
+static __inline__ int __fpmax_isinf(__fpmax_t x)
+{
+	union {
+		__fpmax_t x;
+		struct {
+			unsigned short se, pad;
+			unsigned int hi, lo;
+		} w;
+	} u = { x };
+
+	return (u.w.se & 0x7fff) == 0x7fff
+		&& (u.w.hi & 0x7fffffff) == 0 && u.w.lo == 0;
+}
+#define __FPMAX_ZERO_OR_INF_CHECK(x)  ((x) == 0 || __fpmax_isinf(x))
+#elif __GNUC_PREREQ (4,3)
+#define __FPMAX_ZERO_OR_INF_CHECK(x)  ((x) == 0 || __builtin_isinf(x))
+#else
+/* Older gcc calls isinf, which is in libm; compare as later gcc do.  */
+#define __FPMAX_ZERO_OR_INF_CHECK(x) \
+	((x) == 0 || (x) > FPMAX_MAX || (x) < -FPMAX_MAX)
+#endif
 
 #endif /* __UCLIBC_HAS_FLOATS__ */
 

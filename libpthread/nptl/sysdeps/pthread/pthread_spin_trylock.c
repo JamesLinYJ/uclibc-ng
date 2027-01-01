@@ -1,0 +1,37 @@
+/* pthread_spin_trylock -- trylock a spin lock.  Generic version.
+   Copyright (C) 2012-2026 Free Software Foundation, Inc.
+
+   The GNU C Library is free software; you can redistribute it and/or
+   modify it under the terms of the GNU Lesser General Public
+   License as published by the Free Software Foundation; either
+   version 2.1 of the License, or (at your option) any later version.
+
+   The GNU C Library is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+   Lesser General Public License for more details.
+
+   You should have received a copy of the GNU Lesser General Public
+   License along with the GNU C Library; if not, see
+   <http://www.gnu.org/licenses/>.  */
+
+#include <errno.h>
+#include <atomic.h>
+#include "pthreadP.h"
+
+#ifdef __ATOMIC_EXCHANGE_IS_CAS
+# define TRY_LOCK(l) (!atomic_compare_and_exchange_bool_acq ((l), 1, 0))
+#else
+# define TRY_LOCK(l) (atomic_exchange_acq ((l), 1) == 0)
+#endif
+
+int
+pthread_spin_trylock (pthread_spinlock_t *lock)
+{
+  /* A held lock costs only a read: no store, no exclusive cache line,
+     no trap into the kernel on the arches that take one for a CAS.  */
+  if (*lock != 0)
+    return EBUSY;
+
+  return TRY_LOCK ((int *) lock) ? 0 : EBUSY;
+}

@@ -727,7 +727,7 @@ extern void __pthread_unwind_next (__pthread_unwind_buf_t *__buf)
 #endif
 
 /* Function used in the macros.  */
-extern int __sigsetjmp (struct __jmp_buf_tag __env[1], int __savemask) __THROWNL;
+extern int __sigsetjmp (struct __jmp_buf_tag *__env, int __savemask) __THROWNL;
 
 
 /* Mutex handling.  */
@@ -754,6 +754,15 @@ extern int pthread_mutex_lock (pthread_mutex_t *__mutex)
 extern int pthread_mutex_timedlock (pthread_mutex_t *__restrict __mutex,
 				    const struct timespec *__restrict
 				    __abstime) __THROWNL __nonnull ((1, 2));
+#endif
+
+#if defined __USE_GNU || defined __USE_XOPEN2K24
+/* Like pthread_mutex_timedlock, but ABSTIME is measured against
+   CLOCK_ID (CLOCK_REALTIME or CLOCK_MONOTONIC).  */
+extern int pthread_mutex_clocklock (pthread_mutex_t *__restrict __mutex,
+				    __clockid_t __clock_id,
+				    const struct timespec *__restrict
+				    __abstime) __THROWNL __nonnull ((1, 3));
 #endif
 
 /* Unlock a mutex.  */
@@ -895,6 +904,14 @@ extern int pthread_rwlock_timedrdlock (pthread_rwlock_t *__restrict __rwlock,
 				       __abstime) __THROWNL __nonnull ((1, 2));
 # endif
 
+# if defined __USE_GNU || defined __USE_XOPEN2K24
+/* The same with ABSTIME measured against CLOCK_ID.  */
+extern int pthread_rwlock_clockrdlock (pthread_rwlock_t *__restrict __rwlock,
+				       __clockid_t __clock_id,
+				       const struct timespec *__restrict
+				       __abstime) __THROWNL __nonnull ((1, 3));
+# endif
+
 /* Acquire write lock for RWLOCK.  */
 extern int pthread_rwlock_wrlock (pthread_rwlock_t *__rwlock)
      __THROWNL __nonnull ((1));
@@ -908,6 +925,14 @@ extern int pthread_rwlock_trywrlock (pthread_rwlock_t *__rwlock)
 extern int pthread_rwlock_timedwrlock (pthread_rwlock_t *__restrict __rwlock,
 				       const struct timespec *__restrict
 				       __abstime) __THROWNL __nonnull ((1, 2));
+# endif
+
+# if defined __USE_GNU || defined __USE_XOPEN2K24
+/* The same with ABSTIME measured against CLOCK_ID.  */
+extern int pthread_rwlock_clockwrlock (pthread_rwlock_t *__restrict __rwlock,
+				       __clockid_t __clock_id,
+				       const struct timespec *__restrict
+				       __abstime) __THROWNL __nonnull ((1, 3));
 # endif
 
 /* Unlock RWLOCK.  */
@@ -988,6 +1013,19 @@ extern int pthread_cond_timedwait (pthread_cond_t *__restrict __cond,
 				   pthread_mutex_t *__restrict __mutex,
 				   const struct timespec *__restrict __abstime)
      __nonnull ((1, 2, 3));
+
+#if defined __USE_GNU || defined __USE_XOPEN2K24
+/* Like pthread_cond_timedwait, but ABSTIME is measured against CLOCK_ID
+   (CLOCK_REALTIME or CLOCK_MONOTONIC) instead of the condvar's clock.
+
+   This function is a cancellation point and therefore not marked with
+   __THROW.  */
+extern int pthread_cond_clockwait (pthread_cond_t *__restrict __cond,
+				   pthread_mutex_t *__restrict __mutex,
+				   __clockid_t __clock_id,
+				   const struct timespec *__restrict __abstime)
+     __nonnull ((1, 2, 4));
+#endif
 
 /* Functions for handling condition variable attributes.  */
 

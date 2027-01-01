@@ -190,13 +190,12 @@ libc_hidden_proto(__ctype_toupper_loc)
 
 #else  /* __UCLIBC_HAS_XLOCALE__ */
 
-/* Pointers to the current global locale data in use. */
+/* Pointers to the current global locale data in use.  No hidden aliases:
+   setlocale() changes them, and a program's copy-relocated copy is the
+   one its ctype macros read.  */
 extern const __ctype_mask_t *__ctype_b;
-libc_hidden_proto(__ctype_b)
 extern const __ctype_touplow_t *__ctype_toupper;
-libc_hidden_proto(__ctype_toupper)
 extern const __ctype_touplow_t *__ctype_tolower;
-libc_hidden_proto(__ctype_tolower)
 #define __UCLIBC_CTYPE_B	(__ctype_b)
 #define __UCLIBC_CTYPE_TOLOWER	(__ctype_tolower)
 #define __UCLIBC_CTYPE_TOUPPER	(__ctype_toupper)
@@ -291,7 +290,8 @@ __NTH (toupper (int __c))
 #endif /* not __NO_CTYPE */
 
 
-#if defined __USE_GNU && defined __UCLIBC_HAS_XLOCALE__
+#if (defined __USE_GNU || defined __USE_XOPEN2K8) \
+    && defined __UCLIBC_HAS_XLOCALE__
 /* The concept of one static locale per category is not very well
    thought out.  Many applications will need to process its data using
    information from several different locales.  Another application is
@@ -334,7 +334,7 @@ libc_hidden_proto(isxdigit_l)
 extern int isblank_l(int, __locale_t) __THROW;
 libc_hidden_proto(isblank_l)
 
-# if (defined __USE_SVID || defined __USE_MISC || defined __USE_XOPEN) \
+# if (defined __USE_SVID || defined __USE_MISC) \
 	&& defined __UCLIBC_SUSV4_LEGACY__
 /* Return nonzero iff C is in the ASCII set
    (i.e., is no more than 7 bits wide).  */
@@ -352,13 +352,13 @@ extern int toupper_l (int __c, __locale_t __l) __THROW;
 
 # define __isctype_l(c, type, locale) ((locale)->__ctype_b[(int) (c)] & (__ctype_mask_t) type)
 # ifndef __NO_CTYPE
-#  if (defined __USE_SVID || defined __USE_MISC || defined __USE_XOPEN) \
+#  if (defined __USE_SVID || defined __USE_MISC) \
 	&& defined __UCLIBC_SUSV4_LEGACY__
 #   define __isascii_l(c,l)	((l), __isascii (c))
 #   define __toascii_l(c,l)	((l), __toascii (c))
 #  endif
 
-#  if (defined __USE_SVID || defined __USE_MISC || defined __USE_XOPEN) \
+#  if (defined __USE_SVID || defined __USE_MISC) \
 	&& defined __UCLIBC_SUSV4_LEGACY__
 #   define isascii_l(c,l)	__isascii_l ((c), (l))
 #   define toascii_l(c,l)	__toascii_l ((c), (l))

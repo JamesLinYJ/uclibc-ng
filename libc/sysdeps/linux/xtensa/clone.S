@@ -36,6 +36,10 @@ ENTRY (__clone)
 	beqz	a2, .Leinval	/* no NULL function pointers */
 	beqz	a3, .Leinval	/* no NULL stack pointers */
 
+	/* The ABI wants the stack 16-byte aligned.  */
+	srli	a3, a3, 4
+	slli	a3, a3, 4
+
 	/* a2 and a3 are candidates for destruction by system-call return
 	   parameters.  We don't need the stack pointer after the system
 	   call.  We trust that the kernel will preserve a6, a7 and a9. */
@@ -75,10 +79,9 @@ ENTRY (__clone)
 	mov	a6, a9			/* load up the 'arg' parameter */
 	callx4	a7			/* call the user's function */
 
-	/* Call _exit.  Note that any return parameter from the user's
-	   function in a6 is seen as inputs to _exit. */
-	movi	a2, JUMPTARGET(_exit)
-	callx4	a2
+	/* exit with the user's return value, already in a6.  */
+	movi	a2, SYS_ify(exit)
+	syscall
 #elif defined(__XTENSA_CALL0_ABI__)
 	mov	a2, a9			/* load up the 'arg' parameter */
 #ifdef __FDPIC__
@@ -88,11 +91,10 @@ ENTRY (__clone)
 #endif
 	callx0	a7			/* call the user's function */
 
-	/* Call _exit.  Note that any return parameter from the user's
-	   function in a2 is seen as inputs to _exit.  */
-	movi	a0, JUMPTARGET(_exit)
-	FDPIC_LOAD_JUMPTARGET(a0, a12, a0)
-	callx0	a0
+	/* exit with the user's return value.  */
+	mov	a6, a2
+	movi	a2, SYS_ify(exit)
+	syscall
 #else
 #error Unsupported Xtensa ABI
 #endif

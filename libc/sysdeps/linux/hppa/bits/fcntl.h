@@ -39,7 +39,7 @@
 #define O_EXCL		00002000 /* not fcntl */
 #define O_ASYNC		00020000
 #define O_SYNC		00100000
-#define O_NONBLOCK	00200004 /* HPUX has separate NDELAY & NONBLOCK */
+#define O_NONBLOCK	00200000
 #define O_NDELAY	O_NONBLOCK
 #define O_NOCTTY	00400000 /* not fcntl */
 
@@ -49,10 +49,12 @@
 # define O_CLOEXEC	010000000 /* set close_on_exec */
 #endif
 
+#define __O_PATH	020000000
+
 #ifdef __USE_GNU
 # define O_DIRECT	00040000 /* Direct disk access. */
 # define O_NOATIME	04000000 /* Do not set atime. */
-# define O_PATH		020000000 /* Resolve pathname but do not open file.  */
+# define O_PATH		__O_PATH /* Resolve pathname but do not open file.  */
 # define O_TMPFILE     040010000 /* Atomically create nameless file.  */
 #endif
 

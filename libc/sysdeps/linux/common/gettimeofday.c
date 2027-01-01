@@ -21,14 +21,18 @@ int gettimeofday(struct timeval * tv, __timezone_ptr_t tz) {
         return 0;
 #if defined(__VDSO_SUPPORT__) && defined(ARCH_VDSO_GETTIMEOFDAY)
     return ARCH_VDSO_GETTIMEOFDAY(tv, tz);
+#elif !defined(__NR_clock_gettime) && !defined(__NR_clock_gettime64) \
+      && defined(__NR_gettimeofday)
+    return INLINE_SYSCALL(gettimeofday, 2, tv, tz);
 #else
     struct timespec __ts;
     int __ret = clock_gettime(CLOCK_REALTIME, &__ts);
-    tv->tv_sec = __ts.tv_sec;
-    tv->tv_usec = (suseconds_t)__ts.tv_nsec / 1000;
+    if (__ret == 0) {
+        tv->tv_sec = __ts.tv_sec;
+        tv->tv_usec = (suseconds_t)__ts.tv_nsec / 1000;
+    }
     return __ret;
 #endif
 }
-
 
 libc_hidden_def(gettimeofday)
